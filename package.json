@@ -1,0 +1,24 @@
+{
+  "name": "browser-run-cdp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Self-hosted Cloudflare Browser Run compatible CDP endpoint backed by local headless Chromium",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "ensure:chrome": "bash ensure-chrome.sh",
+    "prestart": "bash ensure-chrome.sh",
+    "predev": "bash ensure-chrome.sh",
+    "start": "bash -c '. \"${BROWSER_CDP_HOME:-$HOME/.browser-run-cdp}/env.sh\"; exec node --env-file-if-exists=.env server.mjs'",
+    "dev": "bash -c '. \"${BROWSER_CDP_HOME:-$HOME/.browser-run-cdp}/env.sh\"; exec node --env-file-if-exists=.env --watch server.mjs'",
+    "example": "bash -c '. \"${BROWSER_CDP_HOME:-$HOME/.browser-run-cdp}/env.sh\"; exec node --env-file-if-exists=.env example.mjs \"$@\"' _",
+    "test": "bash -c '. \"${BROWSER_CDP_HOME:-$HOME/.browser-run-cdp}/env.sh\"; exec node --env-file-if-exists=.env test.mjs'"
+  },
+  "dependencies": {
+    "puppeteer": "^24.0.0",
+    "puppeteer-core": "^24.0.0",
+    "ws": "^8.18.0"
+  }
+}

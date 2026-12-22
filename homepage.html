@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>browser-run-cdp · Headless Chrome via CDP</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: #121722;
+    --panel2: #171d2b;
+    --border: #273044;
+    --text: #e6edf7;
+    --muted: #8b9ab3;
+    --accent: #7dd3fc;
+    --accent2: #a78bfa;
+    --ok: #4ade80;
+    --err: #fb7185;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 20px 60px; }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 16px; flex-wrap: wrap; padding-bottom: 22px;
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .mark {
+    width: 38px; height: 38px; border-radius: 10px;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    display: grid; place-items: center; font-weight: 800; color: #071019;
+    font-family: var(--mono); font-size: 18px;
+  }
+  h1 { margin: 0; font-size: 20px; letter-spacing: -.02em; }
+  .sub { color: var(--muted); font-size: 13px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 5px 11px; border-radius: 999px; font-size: 12px;
+    border: 1px solid var(--border); background: var(--panel); color: var(--muted);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+  .hero { margin: 30px 0 24px; }
+  .hero h2 {
+    margin: 0 0 8px; font-size: clamp(26px, 4vw, 38px);
+    line-height: 1.2; letter-spacing: -.03em;
+  }
+  .hero h2 span { color: var(--accent); }
+  .hero p { margin: 0; color: var(--muted); max-width: 720px; }
+  .features { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+  .features .pill { font-family: var(--mono); font-size: 11px; }
+  .grid { display: grid; grid-template-columns: 1fr 1.15fr; gap: 18px; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 14px; padding: 18px;
+  }
+  .card h3 { margin: 0 0 4px; font-size: 15px; }
+  .card .desc { margin: 0 0 16px; color: var(--muted); font-size: 12.5px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 12px 0 5px; }
+  input, textarea {
+    width: 100%; background: var(--panel2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 9px 11px; font: 13px var(--mono); outline: none;
+  }
+  input:focus, textarea:focus { border-color: var(--accent); }
+  .row { display: flex; gap: 8px; align-items: stretch; }
+  .row > input { flex: 1; min-width: 0; }
+  button {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 9px 13px; font: 600 12.5px system-ui, sans-serif;
+    cursor: pointer; white-space: nowrap; transition: .15s;
+  }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  button.primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #071019; border: 0; }
+  button.primary:hover { filter: brightness(1.08); color: #071019; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; }
+  .stat { background: var(--panel2); border: 1px solid var(--border); border-radius: 9px; padding: 10px; }
+  .stat .k { font-size: 11px; color: var(--muted); }
+  .stat .v { font-family: var(--mono); font-size: 15px; margin-top: 2px; }
+  .result { margin-top: 14px; display: none; }
+  .result.show { display: block; }
+  .result img {
+    display: block; max-width: 100%; border: 1px solid var(--border);
+    border-radius: 8px; margin-top: 10px; background: #000;
+  }
+  .out {
+    background: #090c12; border: 1px solid var(--border); border-radius: 8px;
+    padding: 9px 11px; font: 12px var(--mono); color: var(--accent);
+    white-space: pre-wrap; word-break: break-word; margin-top: 8px;
+  }
+  .log {
+    background: #090c12; border: 1px solid var(--border); border-radius: 8px;
+    padding: 9px 11px; font: 11.5px var(--mono); color: var(--muted);
+    height: 130px; overflow: auto; margin-top: 14px;
+  }
+  .log div { border-bottom: 1px solid #151b27; padding: 2px 0; }
+  .log .ok { color: var(--ok); }
+  .log .err { color: var(--err); }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; }
+  .tabs button.active { border-color: var(--accent); color: var(--accent); background: #0e1b28; }
+  pre {
+    margin: 0; background: #090c12; border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px; overflow: auto;
+    font: 12.5px/1.55 var(--mono); color: #cfe3f8;
+  }
+  .section-title { margin: 30px 0 12px; font-size: 16px; }
+  .note { color: var(--muted); font-size: 12.5px; margin-top: 12px; }
+  code { font-family: var(--mono); background: var(--panel2); padding: 1px 5px; border-radius: 4px; color: var(--accent); }
+  footer { margin-top: 34px; padding-top: 18px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="mark">&gt;_</div>
+      <div>
+        <h1>browser-run-cdp</h1>
+        <div class="sub">Headless Chromium · Chrome DevTools Protocol</div>
+      </div>
+    </div>
+    <div class="pill"><span class="dot"></span><span id="healthBadge">memeriksa status…</span></div>
+  </header>
+
+  <section class="hero">
+    <h2>Satu WebSocket, <span>seluruh CDP</span>.</h2>
+    <p>Endpoint browser headless yang kompatibel dengan mekanisme Cloudflare Browser Run:
+      setiap koneksi mendapat proses Chromium terisolasi, frame CDP dilewatkan mentah,
+      dan sesi mati otomatis setelah <code>keep_alive</code>. Cocok untuk Puppeteer,
+      Playwright, klien MCP, atau skrip CDP apa pun.</p>
+    <div class="features">
+      <span class="pill">/devtools/browser</span>
+      <span class="pill">Authorization: Bearer</span>
+      <span class="pill">?access_token= (browser)</span>
+      <span class="pill">isolated Chromium / sesi</span>
+      <span class="pill">raw CDP passthrough</span>
+    </div>
+  </section>
+
+  <div class="grid">
+    <div class="card">
+      <h3>Koneksi</h3>
+      <p class="desc">Salin endpoint, isi token, lalu uji langsung dari halaman ini.</p>
+
+      <label>WebSocket endpoint (CDP)</label>
+      <div class="row">
+        <input id="wsUrl" readonly>
+        <button id="copyWs">Salin</button>
+      </div>
+
+      <label>Token akses</label>
+      <div class="row">
+        <input id="token" type="password" value="aistudio" placeholder="aistudio" autocomplete="off">
+        <button id="toggleToken">Tampil</button>
+      </div>
+
+      <label>keep_alive (ms, idle timeout)</label>
+      <input id="keepAlive" type="number" value="600000" min="1000" step="1000">
+
+      <div class="stats">
+        <div class="stat"><div class="k">Sesi aktif</div><div class="v" id="statSessions">–</div></div>
+        <div class="stat"><div class="k">Batas sesi</div><div class="v" id="statMax">–</div></div>
+        <div class="stat"><div class="k">Browser</div><div class="v" id="statChrome">–</div></div>
+      </div>
+      <p class="note">Dari luar browser (Node/Python/curl) pakai header
+        <code>Authorization: Bearer &lt;token&gt;</code>. Dari JavaScript browser,
+        WebSocket tidak bisa menyetel header → gunakan <code>?access_token=&lt;token&gt;</code>.</p>
+    </div>
+
+    <div class="card">
+      <h3>Playground CDP</h3>
+      <p class="desc">Buka sesi Chromium sungguhan, navigasi, evaluasi JS, dan ambil screenshot.</p>
+
+      <label>URL tujuan</label>
+      <div class="row">
+        <input id="url" value="https://example.com" placeholder="https://...">
+        <button class="primary" id="btnStart">Buka sesi</button>
+      </div>
+
+      <label>Cookie untuk target URL (opsional: <code>a=b; c=d</code> atau JSON array)</label>
+      <textarea id="cookies" rows="2" placeholder='sid=abc123; theme=dark  atau  [{"name":"sid","value":"abc","domain":".example.com","path":"/"}]'></textarea>
+
+      <label>Ekspresi JavaScript (Runtime.evaluate)</label>
+      <div class="row">
+        <input id="expr" value="document.title" placeholder="document.title">
+        <button id="btnEval">Eval</button>
+      </div>
+
+      <div class="actions">
+        <button id="btnNav">Navigasi + Screenshot</button>
+        <button id="btnShot">Screenshot</button>
+        <button id="btnClose">Tutup sesi</button>
+      </div>
+
+      <div class="result" id="result">
+        <div class="out" id="out"></div>
+        <img id="shot" alt="Screenshot hasil CDP" style="display:none">
+      </div>
+      <div class="log" id="log"></div>
+    </div>
+  </div>
+
+  <h3 class="section-title">Contoh pemakaian</h3>
+  <div class="card">
+    <div class="tabs" id="tabs">
+      <button class="active" data-tab="puppeteer">Puppeteer</button>
+      <button data-tab="playwright">Playwright</button>
+      <button data-tab="raw">Raw CDP (Node)</button>
+      <button data-tab="cookie">Kirim Cookie</button>
+      <button data-tab="mcp">MCP client</button>
+      <button data-tab="health">Health / cURL</button>
+    </div>
+    <div class="row" style="align-items:center;margin-bottom:10px">
+      <input id="snippetUrl" readonly style="flex:1">
+      <button id="copySnippet">Salin kode</button>
+    </div>
+    <pre id="snippet"></pre>
+    <p class="note">Ganti <code>&lt;TOKEN&gt;</code> dengan token akses (<code>aistudio</code> untuk instance pribadi ini).</p>
+  </div>
+
+  <footer>
+    Sesi diisolasi per koneksi WebSocket · ditutup saat klien disconnect atau <code>keep_alive</code> habis ·
+    endpoint <code>/health</code> untuk status · kompatibel dengan Cloudflare Browser Run CDP.
+  </footer>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+const wsBase = `${proto}//${location.host}/devtools/browser`;
+$('wsUrl').value = `${wsBase}?keep_alive=600000`;
+
+function log(msg, cls = '') {
+  const line = document.createElement('div');
+  line.className = cls;
+  line.textContent = `[${new Date().toLocaleTimeString('id-ID')}] ${msg}`;
+  $('log').appendChild(line);
+  $('log').scrollTop = $('log').scrollHeight;
+}
+function out(text) {
+  $('result').classList.add('show');
+  $('out').textContent = text;
+}
+async function copy(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+    const old = btn.textContent;
+    btn.textContent = 'Tersalin';
+    setTimeout(() => btn.textContent = old, 1200);
+  } catch { log('Clipboard ditolak browser, salin manual.', 'err'); }
+}
+$('copyWs').onclick = () => copy($('wsUrl').value, $('copyWs'));
+$('toggleToken').onclick = () => {
+  const t = $('token');
+  t.type = t.type === 'password' ? 'text' : 'password';
+  $('toggleToken').textContent = t.type === 'password' ? 'Tampil' : 'Sembunyi';
+};
+
+let ws = null, cdp = null, sessionId = null, nextId = 1, pending = new Map(), waiters = [];
+function cdpSend(method, params = {}, sid = sessionId) {
+  const id = nextId++;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params, ...(sid ? { sessionId: sid } : {}) }));
+    setTimeout(() => {
+      if (pending.has(id)) { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }
+    }, 30000);
+  });
+}
+function cdpWait(method, sid = sessionId, timeout = 20000) {
+  return new Promise((resolve, reject) => {
+    const entry = { method, sid, resolve, reject };
+    waiters.push(entry);
+    setTimeout(() => {
+      waiters = waiters.filter((w) => w !== entry);
+      reject(new Error(`Event timeout: ${method}`));
+    }, timeout);
+  });
+}
+function handleMessage(msg) {
+  if (msg.id && pending.has(msg.id)) {
+    const { resolve, reject } = pending.get(msg.id);
+    pending.delete(msg.id);
+    if (msg.error) reject(new Error(`${msg.error.message} (${msg.error.code})`));
+    else resolve(msg.result || {});
+    return;
+  }
+  for (const w of [...waiters]) {
+    if (w.method === msg.method && (!w.sid || w.sid === msg.sessionId)) {
+      waiters = waiters.filter((x) => x !== w);
+      w.resolve(msg.params || {});
+    }
+  }
+}
+
+function setBusy(busy) {
+  for (const id of ['btnStart', 'btnNav', 'btnShot', 'btnEval', 'btnClose']) $(id).disabled = busy;
+}
+
+$('btnStart').onclick = async () => {
+  if (ws && ws.readyState === WebSocket.OPEN) return log('Sesi sudah aktif.', 'err');
+  setBusy(true);
+  try {
+    const token = $('token').value.trim() || 'aistudio';
+    const keep = Number($('keepAlive').value) || 600000;
+    const endpoint = `${wsBase}?keep_alive=${keep}&access_token=${encodeURIComponent(token)}`;
+    log(`Menghubungkan ke ${wsBase} …`);
+    ws = new WebSocket(endpoint);
+    ws.onmessage = (e) => { try { handleMessage(JSON.parse(e.data)); } catch {} };
+    ws.onclose = (e) => {
+      log(`WS ditutup (code=${e.code}${e.reason ? ', ' + e.reason : ''})`, e.code === 1000 ? 'ok' : 'err');
+      ws = null; cdp = null; sessionId = null; setBusy(false); refreshHealth();
+    };
+    ws.onerror = () => log('WS error — cek token / endpoint.', 'err');
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('WS connect timeout')), 20000);
+      ws.onopen = () => { clearTimeout(t); resolve(); };
+    });
+    const ver = await cdpSend('Browser.getVersion', {}, null);
+    log(`Terhubung: ${ver.product} (${ver.protocolVersion})`, 'ok');
+    const { targetId } = await cdpSend('Target.createTarget', { url: 'about:blank' }, null);
+    const attached = await cdpSend('Target.attachToTarget', { targetId, flatten: true }, null);
+    sessionId = attached.sessionId;
+    await cdpSend('Page.enable');
+    await cdpSend('Runtime.enable');
+    await cdpSend('Network.enable');
+    log(`Target siap: ${targetId.slice(0, 12)}…`, 'ok');
+    setBusy(false);
+    await doNavigate();
+  } catch (err) {
+    log(`Gagal: ${err.message}`, 'err');
+    try { ws?.close(); } catch {}
+    ws = null; sessionId = null; setBusy(false);
+  }
+};
+
+function parseCookies(raw, targetUrl) {
+  const text = raw.trim();
+  if (!text) return [];
+  let list;
+  if (text.startsWith('[')) {
+    list = JSON.parse(text);
+    if (!Array.isArray(list)) throw new Error('Cookie JSON harus berupa array');
+  } else {
+    list = text.split(';').map((s) => s.trim()).filter(Boolean).map((pair) => {
+      const i = pair.indexOf('=');
+      if (i < 1) throw new Error(`Format cookie salah: ${pair}`);
+      return { name: pair.slice(0, i).trim(), value: pair.slice(i + 1).trim() };
+    });
+  }
+  return list.map((c) => {
+    if (!c.name || c.value === undefined) throw new Error('Cookie butuh name & value');
+    const out = { ...c };
+    if (!out.url && !out.domain) out.url = targetUrl;
+    if (out.domain && !out.path) out.path = '/';
+    return out;
+  });
+}
+
+async function doNavigate() {
+  if (!ws || !sessionId) return log('Buka sesi dulu.', 'err');
+  setBusy(true);
+  try {
+    const url = $('url').value.trim() || 'https://example.com';
+    const cookies = parseCookies($('cookies').value, url);
+    if (cookies.length) {
+      await cdpSend('Network.setCookies', { cookies });
+      log(`Cookie disuntik: ${cookies.map((c) => c.name).join(', ')} -> ${url}`, 'ok');
+    }
+    const loaded = cdpWait('Page.loadEventFired');
+    await cdpSend('Page.navigate', { url });
+    await loaded.catch(() => log('loadEventFired timeout, lanjut membaca halaman.', 'err'));
+    const title = await cdpSend('Runtime.evaluate', { expression: 'document.title', returnByValue: true });
+    out(`URL   : ${url}\nTitle : ${title.result?.value ?? '(kosong)'}`);
+    log(`Navigasi OK: ${url}`, 'ok');
+    await doScreenshot(false);
+  } catch (err) { log(`Navigasi gagal: ${err.message}`, 'err'); }
+  setBusy(false);
+}
+$('btnNav').onclick = doNavigate;
+
+async function doScreenshot(toggleBusy = true) {
+  if (!ws || !sessionId) return log('Buka sesi dulu.', 'err');
+  if (toggleBusy) setBusy(true);
+  try {
+    const { data } = await cdpSend('Page.captureScreenshot', { format: 'png' });
+    $('shot').src = `data:image/png;base64,${data}`;
+    $('shot').style.display = 'block';
+    log(`Screenshot: ${Math.round(data.length * 3 / 4 / 1024)} KB`, 'ok');
+  } catch (err) { log(`Screenshot gagal: ${err.message}`, 'err'); }
+  if (toggleBusy) setBusy(false);
+}
+$('btnShot').onclick = () => doScreenshot();
+
+$('btnEval').onclick = async () => {
+  if (!ws || !sessionId) return log('Buka sesi dulu.', 'err');
+  setBusy(true);
+  try {
+    const r = await cdpSend('Runtime.evaluate', {
+      expression: $('expr').value || 'document.title',
+      returnByValue: true, awaitPromise: true,
+    });
+    if (r.exceptionDetails) out(`Exception: ${r.exceptionDetails.text}`);
+    else out(typeof r.result?.value === 'string' ? r.result.value : JSON.stringify(r.result?.value, null, 2));
+    log('Runtime.evaluate OK', 'ok');
+  } catch (err) { log(`Eval gagal: ${err.message}`, 'err'); }
+  setBusy(false);
+};
+
+$('btnClose').onclick = () => {
+  if (ws) { log('Menutup sesi …'); ws.close(1000, 'client closed'); }
+  else log('Tidak ada sesi aktif.');
+};
+
+const snippets = {
+  puppeteer: `import puppeteer from 'puppeteer-core';\n\nconst browser = await puppeteer.connect({\n  browserWSEndpoint: 'ENDPOINT',\n  headers: { Authorization: 'Bearer <TOKEN>' },\n});\n\nconst page = await browser.newPage();\nawait page.goto('https://example.com');\nconsole.log(await page.title());\nawait page.screenshot({ path: 'screenshot.png' });\nawait browser.close();`,
+  playwright: `import { chromium } from 'playwright-core';\n\nconst browser = await chromium.connectOverCDP('ENDPOINT', {\n  headers: { Authorization: 'Bearer <TOKEN>' },\n});\n\nconst context = browser.contexts()[0];\nconst page = context.pages()[0] || await context.newPage();\nawait page.goto('https://example.com');\nconsole.log(await page.title());\nawait browser.close();`,
+  cookie: `// Suntik cookie sebelum navigasi lewat raw CDP (Network.setCookies)
+import puppeteer from 'puppeteer-core';
+
+const browser = await puppeteer.connect({
+  browserWSEndpoint: 'ENDPOINT',
+  headers: { Authorization: 'Bearer <TOKEN>' },
+});
+const page = await browser.newPage();
+const cdp = await page.createCDPSession();
+await cdp.send('Network.enable');
+await cdp.send('Network.setCookies', {
+  cookies: [{ name: 'sid', value: 'abc123', url: 'https://example.com', path: '/' }],
+});
+await page.goto('https://example.com');   // Cookie ikut terkirim di header HTTP
+await browser.close();`,
+  raw: `import WebSocket from 'ws';\n\nconst ws = new WebSocket('ENDPOINT', {\n  headers: { Authorization: 'Bearer <TOKEN>' },\n});\nlet id = 0;\nws.on('open', () => ws.send(JSON.stringify({ id: ++id, method: 'Browser.getVersion' })));\nws.on('message', (d) => console.log(JSON.parse(String(d))));`,
+  mcp: `{\n  "mcpServers": {\n    "browser-run-cdp": {\n      "command": "npx",\n      "args": [\n        "-y", "chrome-devtools-mcp@latest",\n        "--wsEndpoint=ENDPOINT",\n        "--wsHeaders={\\"Authorization\\":\\"Bearer <TOKEN>\\"}"\n      ]\n    }\n  }\n}`,
+  health: `curl -s https://${location.host}/health\n\n# Cek auth (harus 401 tanpa token):\ncurl -i -N -H 'Connection: Upgrade' -H 'Upgrade: websocket' \\\n  'ENDPOINT'`,
+};
+let activeTab = 'puppeteer';
+function renderSnippet() {
+  $('snippetUrl').value = `${wsBase}?keep_alive=600000`;
+  $('snippet').textContent = snippets[activeTab].replaceAll('ENDPOINT', $('snippetUrl').value);
+}
+$('tabs').onclick = (e) => {
+  const b = e.target.closest('button[data-tab]');
+  if (!b) return;
+  for (const x of $('tabs').querySelectorAll('button')) x.classList.remove('active');
+  b.classList.add('active');
+  activeTab = b.dataset.tab;
+  renderSnippet();
+};
+$('copySnippet').onclick = () => copy($('snippet').textContent, $('copySnippet'));
+
+async function refreshHealth() {
+  try {
+    const h = await fetch('/health').then((r) => r.json());
+    $('healthBadge').textContent = `${h.status} · ${h.activeSessions}/${h.maxSessions} sesi`;
+    $('statSessions').textContent = `${h.activeSessions} / ${h.maxSessions}`;
+    $('statMax').textContent = `${Math.round(h.keepAliveDefaultMs / 60000)} menit`;
+    const m = /Chrome\/([0-9.]+)/.exec(h.chrome || '') || h.chrome?.match(/([0-9]{2,})\.[0-9]+/);
+    $('statChrome').textContent = m ? `Chrome ${m[1]}` : (h.chrome ? h.chrome.split('/').pop().slice(0, 16) : '–');
+    $('statChrome').title = h.chrome || '';
+  } catch { $('healthBadge').textContent = 'server tidak merespons'; }
+}
+renderSnippet();
+refreshHealth();
+setInterval(refreshHealth, 5000);
+</script>
+</body>
+</html>
