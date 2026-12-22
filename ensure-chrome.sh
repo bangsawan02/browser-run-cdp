@@ -5,7 +5,18 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BASE="${BROWSER_CDP_HOME:-$HOME/.browser-run-cdp}"
+if [ -n "${BROWSER_CDP_HOME:-}" ]; then
+  BASE="$BROWSER_CDP_HOME"
+else
+  BASE=""
+  for cand in "$HOME/.browser-run-cdp" "/tmp/browser-run-cdp"; do
+    if mkdir -p "$cand" 2>/dev/null && [ -w "$cand" ]; then BASE="$cand"; break; fi
+  done
+  if [ -z "$BASE" ]; then
+    log "FATAL: tidak ada direktori writable untuk BROWSER_CDP_HOME"
+    exit 1
+  fi
+fi
 DEBS="$BASE/debs"
 ROOTFS="$BASE/root"
 APT="$BASE/apt"

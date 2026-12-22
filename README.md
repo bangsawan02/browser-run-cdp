@@ -37,8 +37,12 @@ npm start     # otomatis menjalankan prestart -> ensure-chrome.sh
 - Menulis `chrome-wrapper.sh` (sets `LD_LIBRARY_PATH` + `FONTCONFIG_FILE`/`FONTCONFIG_PATH`,
   lalu `exec chrome`) dan `env.sh`; server membaca `CHROME_PATH` dari `env.sh`.
 
-Script dipanggil otomatis oleh `prestart` dan `predev` (juga `npm run ensure:chrome`).
-Idempoten: bila sudah terpenuhi, jalannya hanya ~0,1 detik.
+**Startup Cloud Run / AI Studio:** `server.mjs` langsung bind `PORT` (`0.0.0.0`),
+lalu menjalankan `ensure-chrome.sh` secara asinkron di belakang — tidak ada
+`prestart`/`predev` yang memblokir startup probe. Status provisioning terlihat di
+`/health` (`chromeReady: provisioning | ready | error`); koneksi CDP yang datang
+saat provisioning belum selesai akan menunggu maksimal 25 detik, atau ditolak 503.
+Bisa juga dipanggil manual lewat `npm run ensure:chrome`. Idempoten.
 
 Buka `http://localhost:3000/` untuk homepage (status, snippet kode, playground CDP).
 

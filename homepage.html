@@ -460,11 +460,12 @@ $('copySnippet').onclick = () => copy($('snippet').textContent, $('copySnippet')
 async function refreshHealth() {
   try {
     const h = await fetch('/health').then((r) => r.json());
-    $('healthBadge').textContent = `${h.status} · ${h.activeSessions}/${h.maxSessions} sesi`;
+    const ready = h.chromeReady || 'ready';
+    $('healthBadge').textContent = `${ready === 'ready' ? 'ok' : ready} · ${h.activeSessions}/${h.maxSessions} sesi`;
     $('statSessions').textContent = `${h.activeSessions} / ${h.maxSessions}`;
     $('statMax').textContent = `${Math.round(h.keepAliveDefaultMs / 60000)} menit`;
     const m = /Chrome\/([0-9.]+)/.exec(h.chrome || '') || h.chrome?.match(/([0-9]{2,})\.[0-9]+/);
-    $('statChrome').textContent = m ? `Chrome ${m[1]}` : (h.chrome ? h.chrome.split('/').pop().slice(0, 16) : '–');
+    $('statChrome').textContent = ready !== 'ready' ? ready : (m ? `Chrome ${m[1]}` : (h.chrome ? h.chrome.split('/').pop().slice(0, 16) : '–'));
     $('statChrome').title = h.chrome || '';
   } catch { $('healthBadge').textContent = 'server tidak merespons'; }
 }

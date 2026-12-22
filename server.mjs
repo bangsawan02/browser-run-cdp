@@ -1,8 +1,10 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { once } from 'node:events';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import puppeteer from 'puppeteer';
@@ -17,7 +19,10 @@ const DEFAULT_KEEP_ALIVE = Number(process.env.KEEP_ALIVE_MS || 600_000);
 const MAX_KEEP_ALIVE = Number(process.env.MAX_KEEP_ALIVE_MS || 3_600_000);
 const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 4);
 const CHROME_PATH = process.env.CHROME_PATH || undefined;
+const BASE_HOME = process.env.BROWSER_CDP_HOME || path.join(os.homedir(), '.browser-run-cdp');
+const PROVISION_TIMEOUT_MS = Number(process.env.PROVISION_TIMEOUT_MS || 240_000);
 const CDP_PATHS = new Set(['/devtools/browser', '/browser-run/devtools/browser']);
+const ENV_KEYS = new Set(['CHROME_PATH', 'FONTCONFIG_FILE', 'FONTCONFIG_PATH', 'PUPPETEER_CACHE_DIR']);
 
 const CHROME_ARGS = [
   '--no-sandbox',
@@ -54,6 +59,85 @@ function rejectUpgrade(socket, status, message, extra = {}) {
   socket.destroy();
 }
 
+function readEnvFile(file) {
+  if (!fs.existsSync(file)) return {};
+  const out = {};
+  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+    const m = /^export ([A-Z_]+)="([^"]*)"$/.exec(line.trim());
+    if (m && ENV_KEYS.has(m[1])) out[m[1]] = m[2];
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Provisioning Chromium: berjalan DI BELAKANG setelah server listen,
+// sehingga PORT selalu siap untuk health check Cloud Run / AI Studio.
+// ---------------------------------------------------------------------------
+let chromeState = {
+  status: CHROME_PATH && fs.existsSync(CHROME_PATH) ? 'ready' : 'provisioning',
+  chrome: CHROME_PATH || puppeteer.executablePath(),
+  error: null,
+};
+let provisionPromise = null;
+
+function applyEnvFile() {
+  const vars = readEnvFile(path.join(BASE_HOME, 'env.sh'));
+  for (const [k, v] of Object.entries(vars)) process.env[k] = v;
+  return vars;
+}
+
+function ensureChrome() {
+  if (provisionPromise) return provisionPromise;
+  applyEnvFile();
+  if (fs.existsSync(process.env.CHROME_PATH || '')) {
+    chromeState = { status: 'ready', chrome: process.env.CHROME_PATH, error: null };
+    provisionPromise = Promise.resolve(true);
+    return provisionPromise;
+  }
+
+  provisionPromise = new Promise((resolve) => {
+    log('memulai provisioning Chromium (non-root, async)…');
+    let tail = '';
+    let done = false;
+    const finish = (ok, error = null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (ok) {
+        applyEnvFile();
+        chromeState = {
+          status: 'ready',
+          chrome: process.env.CHROME_PATH || CHROME_PATH || puppeteer.executablePath(),
+          error: null,
+        };
+        log('Chromium siap:', chromeState.chrome);
+      } else {
+        chromeState = { status: 'error', chrome: null, error };
+        log('Provisioning Chromium GAGAL:', error);
+      }
+      resolve(ok);
+    };
+
+    const child = spawn('bash', ['ensure-chrome.sh'], {
+      cwd: HERE,
+      env: { ...process.env, BROWSER_CDP_HOME: BASE_HOME },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      finish(false, `provisioning timeout after ${PROVISION_TIMEOUT_MS}ms`);
+    }, PROVISION_TIMEOUT_MS);
+    child.stdout.on('data', (d) => { tail = (tail + d).slice(-2000); });
+    child.stderr.on('data', (d) => { tail = (tail + d).slice(-2000); });
+    child.on('error', (err) => finish(false, err.message));
+    child.on('close', (code) => {
+      if (code === 0) finish(true);
+      else finish(false, tail.trim().split('\n').slice(-12).join('\n') || `exit ${code}`);
+    });
+  });
+  return provisionPromise;
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   if (req.method === 'GET' && url.pathname === '/health') {
@@ -61,7 +145,9 @@ const server = http.createServer((req, res) => {
       status: 'ok',
       activeSessions: sessions.size,
       maxSessions: MAX_SESSIONS,
-      chrome: CHROME_PATH || puppeteer.executablePath(),
+      chromeReady: chromeState.status,
+      chrome: chromeState.chrome,
+      ...(chromeState.error ? { chromeError: chromeState.error } : {}),
       auth: 'bearer or access_token',
       keepAliveDefaultMs: DEFAULT_KEEP_ALIVE,
       keepAliveMaxMs: MAX_KEEP_ALIVE,
@@ -87,7 +173,7 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: 100 * 1024 * 1024 });
 
-server.on('upgrade', (req, socket, head) => {
+server.on('upgrade', async (req, socket, head) => {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   if (!CDP_PATHS.has(url.pathname)) {
     socket.destroy();
@@ -112,6 +198,14 @@ server.on('upgrade', (req, socket, head) => {
     });
   }
 
+  await Promise.race([ensureChrome(), new Promise((r) => setTimeout(r, 25_000))]);
+  if (chromeState.status !== 'ready') {
+    return rejectUpgrade(socket, '503 Service Unavailable', 'Browser provisioning belum siap', {
+      chromeReady: chromeState.status,
+      ...(chromeState.error ? { chromeError: chromeState.error } : {}),
+    });
+  }
+
   const requested = Number(url.searchParams.get('keep_alive') ?? DEFAULT_KEEP_ALIVE);
   const keepAlive = Number.isFinite(requested)
     ? Math.min(Math.max(Math.trunc(requested), 1000), MAX_KEEP_ALIVE)
@@ -124,8 +218,6 @@ server.on('upgrade', (req, socket, head) => {
 
 wss.on('connection', async (client, { keepAlive }) => {
   const sessionId = crypto.randomUUID();
-  // Klien CDP mengirim perintah pertama SEGERA setelah WS open.
-  // Buffer dari detik pertama agar frame tidak hilang saat Chromium launch.
   const pendingFromClient = [];
   let browser;
   let upstream;
@@ -179,7 +271,7 @@ wss.on('connection', async (client, { keepAlive }) => {
   try {
     browser = await puppeteer.launch({
       headless: true,
-      executablePath: CHROME_PATH,
+      executablePath: process.env.CHROME_PATH || CHROME_PATH,
       args: CHROME_ARGS,
       defaultViewport: null,
       dumpio: Boolean(process.env.CHROME_DUMPIO),
@@ -239,6 +331,7 @@ process.on('SIGINT', async () => {
   process.exit(0);
 });
 
+// KRITIS: listen SEGERA, sebelum provisioning apa pun.
 server.listen(PORT, HOST, () => {
   console.log('='.repeat(64));
   console.log('Cloudflare Browser Run compatible CDP endpoint');
@@ -246,6 +339,6 @@ server.listen(PORT, HOST, () => {
   console.log(`  WS       : ws://${HOST}:${PORT}/devtools/browser?keep_alive=${DEFAULT_KEEP_ALIVE}`);
   console.log(`  Health   : http://${HOST}:${PORT}/health`);
   console.log(`  API_TOKEN: ${API_TOKEN}`);
-  console.log(`  Chrome   : ${CHROME_PATH || puppeteer.executablePath()}`);
   console.log('='.repeat(64));
+  ensureChrome();
 });
