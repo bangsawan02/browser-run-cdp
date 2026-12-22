@@ -38,11 +38,21 @@ log() { printf '[ensure-chrome] %s\n' "$*" >&2; }
 # ---------------------------------------------------------------------------
 # 1. Pastikan binary Chromium ada (diunduh ke HOME, bukan /usr)
 # ---------------------------------------------------------------------------
-export PUPPETEER_CACHE_DIR="${PUPPETEER_CACHE_DIR:-$BASE/puppeteer}"
+# Paksa cache ke lokasi writable milik kita (abaikan PUPPETEER_CACHE_DIR dari environment
+# buildpack yang bisa menunjuk ke path read-only / berbeda).
+export PUPPETEER_CACHE_DIR="$BASE/puppeteer"
+# Buildpack sering menyetel ini; bypass agar installer tetap mengunduh Chromium saat runtime.
+unset PUPPETEER_SKIP_DOWNLOAD PUPPETEER_SKIP_CHROME_DOWNLOAD PUPPETEER_SKIP_FIREFOX_DOWNLOAD
+
 find_chrome() {
-  find "$PUPPETEER_CACHE_DIR" -type f \
-    \( -path '*/chrome-linux64/chrome' -o -path '*/chrome-headless-shell-linux64/chrome-headless-shell' \) \
-    -print -quit 2>/dev/null || true
+  local dir
+  for dir in "$PUPPETEER_CACHE_DIR" "$HOME/.cache/puppeteer" "$BASE/root/.cache/puppeteer"; do
+    [ -d "$dir" ] || continue
+    find "$dir" -type f \
+      \( -path '*/chrome-linux64/chrome' -o -path '*/chrome-headless-shell-linux64/chrome-headless-shell' \) \
+      -print -quit 2>/dev/null && return 0
+  done
+  return 0
 }
 
 CHROME="${CHROME_PATH:-}"
@@ -57,11 +67,21 @@ if [ -z "$CHROME" ] || [ ! -x "$CHROME" ]; then
 fi
 if [ -z "$CHROME" ]; then
   log "Chromium belum ada -> unduh ke $PUPPETEER_CACHE_DIR (non-root)"
-  (cd "$ROOT_DIR" && node node_modules/puppeteer/install.mjs)
+  INSTALL_OUT="$(cd "$ROOT_DIR" && node node_modules/puppeteer/install.mjs 2>&1)" || \
+    log "WARN: install.mjs exit $? : ${INSTALL_OUT: -600}"
+  [ -n "$INSTALL_OUT" ] && log "installer: $(echo "$INSTALL_OUT" | tail -3 | tr '\n' ' ')"
+  CHROME="$(find_chrome)"
+fi
+if [ -z "$CHROME" ]; then
+  # Fallback: CLI @puppeteer/browsers yang eksplisit memakai PUPPETEER_CACHE_DIR
+  log "Coba fallback: puppeteer browsers install chrome"
+  INSTALL_OUT="$(cd "$ROOT_DIR" && npx --no-install puppeteer browsers install chrome 2>&1)" || \
+    log "WARN: browsers install exit $? : ${INSTALL_OUT: -600}"
+  [ -n "$INSTALL_OUT" ] && log "installer: $(echo "$INSTALL_OUT" | tail -3 | tr '\n' ' ')"
   CHROME="$(find_chrome)"
 fi
 if [ -z "$CHROME" ] || [ ! -x "$CHROME" ]; then
-  log "FATAL: binary Chromium tidak ditemukan"
+  log "FATAL: binary Chromium tidak ditemukan | HOME=$HOME | BASE=$BASE | CACHE=$PUPPETEER_CACHE_DIR | writable=$([ -w "$BASE" ] && echo yes || echo no) | node=$(node -v 2>&1) | puppeteer_pkg=$([ -f "$ROOT_DIR/node_modules/puppeteer/package.json" ] && node -p "require('$ROOT_DIR/node_modules/puppeteer/package.json').version" || echo MISSING) | expected=$(cd "$ROOT_DIR" && node -e "import('puppeteer').then(p=>console.log(p.default.executablePath())).catch(e=>console.log('ERR:'+e.message))" 2>&1)"
   exit 1
 fi
 log "Chrome: $CHROME"
