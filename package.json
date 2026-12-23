@@ -12,10 +12,13 @@
   },
   "scripts": {
     "ensure:chrome": "bash ensure-chrome.sh",
-    "start": "bash -c 'E=\"${BROWSER_CDP_HOME:-$HOME/.browser-run-cdp}/env.sh\"; [ -f \"$E\" ] && . \"$E\"; exec node --env-file-if-exists=.env server.mjs'",
-    "dev": "bash -c 'E=\"${BROWSER_CDP_HOME:-$HOME/.browser-run-cdp}/env.sh\"; [ -f \"$E\" ] && . \"$E\"; exec node --env-file-if-exists=.env --watch server.mjs'",
-    "example": "bash -c 'E=\"${BROWSER_CDP_HOME:-$HOME/.browser-run-cdp}/env.sh\"; [ -f \"$E\" ] && . \"$E\"; exec node --env-file-if-exists=.env example.mjs \"$@\"' _",
-    "test": "bash -c 'E=\"${BROWSER_CDP_HOME:-$HOME/.browser-run-cdp}/env.sh\"; [ -f \"$E\" ] && . \"$E\"; exec node --env-file-if-exists=.env test.mjs'"
+    "postinstall": "PREBUILD_INTO_BASE=1 BROWSER_CDP_HOME=\"$PWD/.browser-cdp-cache\" bash ensure-chrome.sh || true",
+    "build": "node --check server.mjs && node --check example.mjs && node --check test.mjs",
+    "lint": "node --check server.mjs && node --check example.mjs && node --check test.mjs",
+    "start": "bash -c 'ENV_FILE=\"${BROWSER_CDP_HOME:-$HOME/.browser-run-cdp}/env.sh\"; [ -f \"$ENV_FILE\" ] && . \"$ENV_FILE\"; exec node --env-file-if-exists=.env server.mjs'",
+    "dev": "bash -c 'ENV_FILE=\"${BROWSER_CDP_HOME:-$HOME/.browser-run-cdp}/env.sh\"; [ -f \"$ENV_FILE\" ] && . \"$ENV_FILE\"; if [ -f .env ]; then exec node --env-file=.env --watch server.mjs; else exec node --watch server.mjs; fi'",
+    "example": "bash -c 'ENV_FILE=\"${BROWSER_CDP_HOME:-$HOME/.browser-run-cdp}/env.sh\"; [ -f \"$ENV_FILE\" ] && . \"$ENV_FILE\"; exec node --env-file-if-exists=.env example.mjs \"$@\"' _",
+    "test": "bash -c 'ENV_FILE=\"${BROWSER_CDP_HOME:-$HOME/.browser-run-cdp}/env.sh\"; [ -f \"$ENV_FILE\" ] && . \"$ENV_FILE\"; exec node --env-file-if-exists=.env test.mjs'"
   },
   "dependencies": {
     "puppeteer": "^24.0.0",

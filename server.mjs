@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { once } from 'node:events';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import puppeteer from 'puppeteer';
@@ -19,8 +19,24 @@ const DEFAULT_KEEP_ALIVE = Number(process.env.KEEP_ALIVE_MS || 600_000);
 const MAX_KEEP_ALIVE = Number(process.env.MAX_KEEP_ALIVE_MS || 3_600_000);
 const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 4);
 const CHROME_PATH = process.env.CHROME_PATH || undefined;
-const BASE_HOME = process.env.BROWSER_CDP_HOME || path.join(os.homedir(), '.browser-run-cdp');
-const PROVISION_TIMEOUT_MS = Number(process.env.PROVISION_TIMEOUT_MS || 240_000);
+function pickBaseHome() {
+  const candidates = [
+    process.env.BROWSER_CDP_HOME,
+    path.join(os.homedir(), '.browser-run-cdp'),
+    '/tmp/browser-run-cdp',
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+      return dir;
+    } catch {}
+  }
+  return candidates[0] || '/tmp/browser-run-cdp';
+}
+
+const BASE_HOME = pickBaseHome();
+const PROVISION_TIMEOUT_MS = Number(process.env.PROVISION_TIMEOUT_MS || 360_000);
 const CDP_PATHS = new Set(['/devtools/browser', '/browser-run/devtools/browser']);
 const ENV_KEYS = new Set(['CHROME_PATH', 'FONTCONFIG_FILE', 'FONTCONFIG_PATH', 'PUPPETEER_CACHE_DIR']);
 
@@ -30,6 +46,13 @@ const CHROME_ARGS = [
   '--disable-dev-shm-usage',
   '--disable-background-networking',
   '--disable-extensions',
+  '--disable-gpu',
+  '--disable-gpu-sandbox',
+  '--disable-gpu-compositing',
+  '--disable-crash-reporter',
+  '--disable-breakpad',
+  '--disable-features=Vulkan,AudioServiceOutOfProcess',
+  '--no-zygote',
   '--no-first-run',
   '--no-default-browser-check',
   ...(process.env.CHROME_EXTRA_ARGS || '').split(' ').filter(Boolean),
@@ -77,28 +100,68 @@ let chromeState = {
   status: CHROME_PATH && fs.existsSync(CHROME_PATH) ? 'ready' : 'provisioning',
   chrome: CHROME_PATH || puppeteer.executablePath(),
   error: null,
+  log: [],
+  startedAt: null,
 };
 let provisionPromise = null;
 
+const PREBUILT_WRAPPER = path.join(HERE, '.browser-cdp-cache', 'chrome-wrapper.sh');
+let lastLaunchError = null;
+
+function wrapperWorks(bin) {
+  try {
+    if (!fs.existsSync(bin)) return false;
+    fs.accessSync(bin, fs.constants.X_OK);
+    const hasSystemNss =
+      fs.existsSync('/usr/lib/x86_64-linux-gnu/nss/libsoftokn3.so') ||
+      fs.existsSync('/lib/x86_64-linux-gnu/nss/libsoftokn3.so');
+    if (!hasSystemNss) {
+      const content = fs.readFileSync(bin, 'utf8');
+      const localNss = path.join(path.dirname(bin), 'root', 'usr/lib/x86_64-linux-gnu/nss/libsoftokn3.so');
+      const vendorNss = path.join(HERE, 'vendor', 'libs', 'libsoftokn3.so');
+      const hasLocalNss = content.includes('/nss') && fs.existsSync(localNss);
+      const hasVendorNss = content.includes('vendor/libs') && fs.existsSync(vendorNss);
+      if (!hasLocalNss && !hasVendorNss) return false;
+    }
+    execFileSync(bin, ['--version'], { stdio: 'ignore', timeout: 5000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function applyEnvFile() {
-  const vars = readEnvFile(path.join(BASE_HOME, 'env.sh'));
-  for (const [k, v] of Object.entries(vars)) process.env[k] = v;
-  return vars;
+  if (wrapperWorks(PREBUILT_WRAPPER)) {
+    process.env.CHROME_PATH = PREBUILT_WRAPPER;
+    return { CHROME_PATH: PREBUILT_WRAPPER };
+  }
+  for (const dir of [BASE_HOME, '/tmp/browser-run-cdp']) {
+    const file = path.join(dir, 'env.sh');
+    if (!fs.existsSync(file)) continue;
+    const vars = readEnvFile(file);
+    if (vars.CHROME_PATH && !wrapperWorks(vars.CHROME_PATH)) continue;
+    for (const [k, v] of Object.entries(vars)) process.env[k] = v;
+    return vars;
+  }
+  return {};
 }
 
 function ensureChrome() {
   if (provisionPromise) return provisionPromise;
   applyEnvFile();
-  if (fs.existsSync(process.env.CHROME_PATH || '')) {
-    chromeState = { status: 'ready', chrome: process.env.CHROME_PATH, error: null };
+  if (process.env.CHROME_PATH && wrapperWorks(process.env.CHROME_PATH)) {
+    chromeState = { status: 'ready', chrome: process.env.CHROME_PATH, error: null, log: [], startedAt: null };
     provisionPromise = Promise.resolve(true);
     return provisionPromise;
   }
 
   provisionPromise = new Promise((resolve) => {
+    chromeState.startedAt = Date.now();
+    chromeState.log = ['memulai provisioning Chromium (non-root, async)…'];
     log('memulai provisioning Chromium (non-root, async)…');
     let tail = '';
     let done = false;
+    const stripAnsi = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
     const finish = (ok, error = null) => {
       if (done) return;
       done = true;
@@ -109,13 +172,34 @@ function ensureChrome() {
           status: 'ready',
           chrome: process.env.CHROME_PATH || CHROME_PATH || puppeteer.executablePath(),
           error: null,
+          log: chromeState.log,
+          startedAt: chromeState.startedAt,
         };
         log('Chromium siap:', chromeState.chrome);
       } else {
-        chromeState = { status: 'error', chrome: null, error };
+        chromeState = { status: 'error', chrome: null, error, log: chromeState.log, startedAt: chromeState.startedAt };
         log('Provisioning Chromium GAGAL:', error);
       }
       resolve(ok);
+    };
+
+    const appendOutput = (d) => {
+      const chunk = stripAnsi(String(d));
+      tail = (tail + chunk).slice(-8000);
+      // Split on \n first, keeping the latest \r segment per line so download progress bars stay concise.
+      const lines = tail
+        .split('\n')
+        .map((line) => {
+          const parts = line.split('\r').map((p) => p.trim()).filter(Boolean);
+          return parts.length ? parts[parts.length - 1] : '';
+        })
+        .filter(Boolean)
+        .slice(-20);
+      chromeState.log = lines;
+      for (const raw of chunk.split('\n')) {
+        const line = raw.split('\r').map((p) => p.trim()).filter(Boolean).pop();
+        if (line) log(line);
+      }
     };
 
     const child = spawn('bash', ['ensure-chrome.sh'], {
@@ -125,29 +209,129 @@ function ensureChrome() {
     });
     const timer = setTimeout(() => {
       try { child.kill('SIGKILL'); } catch {}
-      finish(false, `provisioning timeout after ${PROVISION_TIMEOUT_MS}ms`);
+      const last = chromeState.log.slice(-10).join('\n');
+      finish(false, `provisioning timeout after ${PROVISION_TIMEOUT_MS}ms${last ? '\n' + last : ''}`);
     }, PROVISION_TIMEOUT_MS);
-    child.stdout.on('data', (d) => { tail = (tail + d).slice(-2000); });
-    child.stderr.on('data', (d) => { tail = (tail + d).slice(-2000); });
+    child.stdout.on('data', appendOutput);
+    child.stderr.on('data', appendOutput);
     child.on('error', (err) => finish(false, err.message));
     child.on('close', (code) => {
       if (code === 0) finish(true);
-      else finish(false, tail.trim().split('\n').slice(-12).join('\n') || `exit ${code}`);
+      else finish(false, chromeState.log.slice(-12).join('\n') || `exit ${code}`);
     });
   });
   return provisionPromise;
 }
 
+let lastCpuSample = os.cpus().map((c) => c.times);
+
+function readNumberFile(p) {
+  try {
+    const raw = fs.readFileSync(p, 'utf8').trim();
+    if (!raw || raw === 'max') return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+function getRamStats() {
+  const hostTotal = os.totalmem();
+  const hostUsed = Math.max(0, hostTotal - os.freemem());
+  const v2Max = readNumberFile('/sys/fs/cgroup/memory.max');
+  const v2Cur = readNumberFile('/sys/fs/cgroup/memory.current');
+  if (v2Max && v2Cur !== null && v2Max < hostTotal * 2) {
+    return {
+      usedBytes: v2Cur,
+      totalBytes: v2Max,
+      percent: v2Max > 0 ? Math.min(100, Math.round((v2Cur / v2Max) * 1000) / 10) : 0,
+    };
+  }
+  const v1Max = readNumberFile('/sys/fs/cgroup/memory/memory.limit_in_bytes');
+  const v1Cur = readNumberFile('/sys/fs/cgroup/memory/memory.usage_in_bytes');
+  if (v1Max && v1Cur !== null && v1Max < 1e15 && v1Max < hostTotal * 2) {
+    return {
+      usedBytes: v1Cur,
+      totalBytes: v1Max,
+      percent: v1Max > 0 ? Math.min(100, Math.round((v1Cur / v1Max) * 1000) / 10) : 0,
+    };
+  }
+  return {
+    usedBytes: hostUsed,
+    totalBytes: hostTotal,
+    percent: hostTotal > 0 ? Math.min(100, Math.round((hostUsed / hostTotal) * 1000) / 10) : 0,
+  };
+}
+
+function getCpuStats() {
+  const cur = os.cpus().map((c) => c.times);
+  let idleDelta = 0;
+  let totalDelta = 0;
+  for (let i = 0; i < Math.min(cur.length, lastCpuSample.length); i++) {
+    const a = lastCpuSample[i];
+    const b = cur[i];
+    const dIdle = b.idle - a.idle;
+    const dTotal = (b.user - a.user) + (b.nice - a.nice) + (b.sys - a.sys) + dIdle + (b.irq - a.irq);
+    idleDelta += dIdle;
+    totalDelta += dTotal;
+  }
+  lastCpuSample = cur;
+  const percent = totalDelta > 0 ? Math.max(0, Math.min(100, Math.round(((totalDelta - idleDelta) / totalDelta) * 1000) / 10)) : 0;
+  let cores = cur.length || 1;
+  try {
+    const raw = fs.readFileSync('/sys/fs/cgroup/cpu.max', 'utf8').trim();
+    const [quotaStr, periodStr] = raw.split(/\s+/);
+    const quota = Number(quotaStr);
+    const period = Number(periodStr);
+    if (quotaStr !== 'max' && quota > 0 && period > 0) {
+      cores = Math.min(cores, Math.max(0.1, Math.round((quota / period) * 100) / 100));
+    }
+  } catch {}
+  const load1m = Math.round((os.loadavg()[0] || 0) * 100) / 100;
+  return { percent, cores, load1m };
+}
+
+function getDiskStats() {
+  try {
+    const s = fs.statfsSync('/');
+    const bsize = Number(s.bsize);
+    const totalBytes = Number(s.blocks) * bsize;
+    const freeBytes = Number(s.bavail) * bsize;
+    const usedBytes = Math.max(0, totalBytes - Number(s.bfree) * bsize);
+    const denom = usedBytes + freeBytes;
+    const percent = denom > 0 ? Math.min(100, Math.round((usedBytes / denom) * 1000) / 10) : 0;
+    return { usedBytes, freeBytes, totalBytes, percent, path: '/' };
+  } catch {
+    return null;
+  }
+}
+
+function getSystemStats() {
+  return {
+    ram: getRamStats(),
+    cpu: getCpuStats(),
+    disk: getDiskStats(),
+  };
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   if (req.method === 'GET' && url.pathname === '/health') {
+    const elapsedSec = chromeState.startedAt && chromeState.status === 'provisioning'
+      ? Math.max(0, Math.round((Date.now() - chromeState.startedAt) / 1000))
+      : undefined;
     return sendJson(res, 200, {
       status: 'ok',
       activeSessions: sessions.size,
       maxSessions: MAX_SESSIONS,
       chromeReady: chromeState.status,
       chrome: chromeState.chrome,
+      ...(elapsedSec !== undefined ? { chromeElapsedSec: elapsedSec } : {}),
       ...(chromeState.error ? { chromeError: chromeState.error } : {}),
+      ...(lastLaunchError ? { lastLaunchError } : {}),
+      ...(chromeState.status !== 'ready' && chromeState.log.length ? { chromeLog: chromeState.log } : {}),
+      system: getSystemStats(),
       auth: 'bearer or access_token',
       keepAliveDefaultMs: DEFAULT_KEEP_ALIVE,
       keepAliveMaxMs: MAX_KEEP_ALIVE,
@@ -198,12 +382,17 @@ server.on('upgrade', async (req, socket, head) => {
     });
   }
 
-  await Promise.race([ensureChrome(), new Promise((r) => setTimeout(r, 25_000))]);
   if (chromeState.status !== 'ready') {
-    return rejectUpgrade(socket, '503 Service Unavailable', 'Browser provisioning belum siap', {
-      chromeReady: chromeState.status,
-      ...(chromeState.error ? { chromeError: chromeState.error } : {}),
-    });
+    if (chromeState.status === 'provisioning') {
+      await Promise.race([ensureChrome(), new Promise((r) => setTimeout(r, 15_000))]);
+    }
+    if (chromeState.status !== 'ready') {
+      return rejectUpgrade(socket, '503 Service Unavailable', 'Browser provisioning belum siap', {
+        chromeReady: chromeState.status,
+        ...(chromeState.error ? { chromeError: chromeState.error } : {}),
+        ...(chromeState.log.length ? { chromeLog: chromeState.log } : {}),
+      });
+    }
   }
 
   const requested = Number(url.searchParams.get('keep_alive') ?? DEFAULT_KEEP_ALIVE);
@@ -218,6 +407,7 @@ server.on('upgrade', async (req, socket, head) => {
 
 wss.on('connection', async (client, { keepAlive }) => {
   const sessionId = crypto.randomUUID();
+  const userDataDir = path.join(BASE_HOME, 'profiles', sessionId);
   const pendingFromClient = [];
   let browser;
   let upstream;
@@ -232,6 +422,7 @@ wss.on('connection', async (client, { keepAlive }) => {
     sessions.delete(sessionId);
     try { upstream?.close(); } catch {}
     try { await browser?.close(); } catch {}
+    try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
     log(`session=${sessionId} closed (active=${sessions.size})`);
   };
 
@@ -269,31 +460,85 @@ wss.on('connection', async (client, { keepAlive }) => {
   touch();
 
   try {
+    fs.mkdirSync(userDataDir, { recursive: true });
+    fs.mkdirSync(path.join(BASE_HOME, '.local', 'share', 'pki', 'nssdb'), { recursive: true });
+    const fcCacheDir = path.join(BASE_HOME, 'fontconfig-cache');
+    fs.mkdirSync(fcCacheDir, { recursive: true });
+    const escapeXml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const vendorFontsDir = path.join(HERE, 'vendor', 'fonts');
+    const fcFile = path.join(BASE_HOME, 'fonts.conf');
+    fs.writeFileSync(
+      fcFile,
+      [
+        '<?xml version="1.0"?>',
+        '<!DOCTYPE fontconfig SYSTEM "fonts.dtd">',
+        '<fontconfig>',
+        '  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>',
+        `  <dir>${escapeXml(vendorFontsDir)}</dir>`,
+        '  <dir>/usr/share/fonts</dir>',
+        '  <dir>/usr/local/share/fonts</dir>',
+        `  <cachedir>${escapeXml(fcCacheDir)}</cachedir>`,
+        '  <alias><family>sans-serif</family><prefer><family>Liberation Sans</family></prefer></alias>',
+        '  <alias><family>serif</family><prefer><family>Liberation Serif</family></prefer></alias>',
+        '  <alias><family>monospace</family><prefer><family>Liberation Mono</family></prefer></alias>',
+        '  <alias><family>system-ui</family><prefer><family>Liberation Sans</family></prefer></alias>',
+        '</fontconfig>',
+        '',
+      ].join('\n')
+    );
     browser = await puppeteer.launch({
       headless: true,
       executablePath: process.env.CHROME_PATH || CHROME_PATH,
+      userDataDir,
       args: CHROME_ARGS,
+      env: {
+        ...process.env,
+        HOME: BASE_HOME,
+        XDG_CONFIG_HOME: path.join(BASE_HOME, 'config'),
+        XDG_CACHE_HOME: path.join(BASE_HOME, 'cache'),
+        FONTCONFIG_FILE: fcFile,
+      },
       defaultViewport: null,
       dumpio: Boolean(process.env.CHROME_DUMPIO),
     });
+    lastLaunchError = null;
 
     if (closed || client.readyState !== WebSocket.OPEN) {
       await cleanup();
       return;
     }
 
+    const proc = browser.process();
+    let chromeStderr = '';
+    let exitInfo = '';
+    if (proc?.stderr) {
+      proc.stderr.on('data', (d) => {
+        chromeStderr = (chromeStderr + String(d)).slice(-2000);
+      });
+    }
+    proc?.once('exit', (exitCode, signal) => {
+      exitInfo = signal ? `signal=${signal}` : `code=${exitCode}`;
+    });
+
     upstream = new WebSocket(browser.wsEndpoint(), { maxPayload: 100 * 1024 * 1024 });
     await once(upstream, 'open');
 
     upstream.on('message', (data, isBinary) => forwardToClient(data, isBinary));
     upstream.on('close', (code, reason) => {
-      log(`session=${sessionId} upstream closed code=${code} reason=${String(reason)}`);
-      try { client.close(1011, 'upstream cdp closed'); } catch {}
+      const tail = chromeStderr.trim().split('\n').filter(Boolean).slice(-6).join(' | ');
+      const detail = [exitInfo, tail].filter(Boolean).join(' ').slice(0, 115);
+      if (!closed) {
+        lastLaunchError = `upstream closed (${code})${exitInfo ? ' ' + exitInfo : ''}${tail ? '\n' + tail : ''}`;
+      }
+      log(`session=${sessionId} upstream closed code=${code} reason=${String(reason)}${exitInfo ? ' ' + exitInfo : ''}${tail ? ' stderr=' + tail : ''}`);
+      try { client.close(1011, detail || 'upstream cdp closed'); } catch {}
       cleanup();
     });
     upstream.on('error', (err) => {
-      log(`session=${sessionId} upstream error: ${err.message}`);
-      try { client.close(1011, 'upstream cdp error'); } catch {}
+      const tail = chromeStderr.trim().split('\n').filter(Boolean).slice(-4).join(' | ');
+      if (!closed) lastLaunchError = `upstream error: ${err.message}${tail ? '\n' + tail : ''}`;
+      log(`session=${sessionId} upstream error: ${err.message}${tail ? ' stderr=' + tail : ''}`);
+      try { client.close(1011, String(err.message || 'upstream cdp error').slice(0, 115)); } catch {}
       cleanup();
     });
 
@@ -312,8 +557,10 @@ wss.on('connection', async (client, { keepAlive }) => {
     touch();
     log(`session=${sessionId} acquired (keep_alive=${keepAlive}ms, pid=${browser.process()?.pid}, buffered=${buffered}, active=${sessions.size})`);
   } catch (err) {
+    lastLaunchError = err.message;
     log(`session=${sessionId} failed: ${err.message}`);
-    try { client.close(1011, 'browser launch failed'); } catch {}
+    const shortReason = String(err.message || 'browser launch failed').replace(/\s+/g, ' ').slice(0, 115);
+    try { client.close(1011, shortReason); } catch {}
     await cleanup();
   }
 });
@@ -338,7 +585,7 @@ server.listen(PORT, HOST, () => {
   console.log(`  HTTP     : http://${HOST}:${PORT}/`);
   console.log(`  WS       : ws://${HOST}:${PORT}/devtools/browser?keep_alive=${DEFAULT_KEEP_ALIVE}`);
   console.log(`  Health   : http://${HOST}:${PORT}/health`);
-  console.log(`  API_TOKEN: ${API_TOKEN}`);
+  console.log(`  API_TOKEN: ${process.env.API_TOKEN ? '(configured)' : '(default)'}`);
   console.log('='.repeat(64));
   ensureChrome();
 });

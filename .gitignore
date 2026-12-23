@@ -1,4 +1,5 @@
 node_modules/
+.browser-cdp-cache/
 .env
 .env.*
 screenshot.png
