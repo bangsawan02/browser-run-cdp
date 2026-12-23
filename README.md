@@ -112,3 +112,18 @@ Ini instance pribadi dengan token statis (`aistudio` by default). Jika dipublish
 ganti `API_TOKEN` ke nilai acak yang panjang: URL `?access_token=` mudah bocor lewat
 log/history, sedangkan `Authorization: Bearer` tidak masuk URL. Batas `MAX_SESSIONS`
 menjaga agar Cloud Run tidak kehabisan memori.
+
+
+## Engine: Lightpanda (rombak)
+
+Engine browser sekarang **Lightpanda** (binary Zig, satu file, hanya butuh libc/libm) —
+tidak ada lagi Chromium, Puppeteer sebagai browser, maupun `vendor/libs` (73+ `.so` dihapus).
+Provisioning: `ensure-lightpanda.sh` mengunduh binary ke `$BROWSER_CDP_HOME/bin/lightpanda`
+(non-root, tanpa apt) dan menulis `env.sh` berisi `LIGHTPANDA_PATH`. Server men-spawn
+`lightpanda serve` per sesi di port bebas dan mem-proxikan frame CDP seperti sebelumnya,
+sehingga kontrak eksternal (`puppeteer-core.connect`, `connectOverCDP`, MCP) tidak berubah.
+
+Catatan batasan Lightpanda: tidak ada rendering piksel Blink — hasil `Page.captureScreenshot`
+berasal dari layout aproksimasinya (bukan pixel-accurate), dan sebagian Web API/SPA berat
+tidak ter-cover. Untuk scraping/DOM/agen hemat RAM ini jauh lebih ringan (idle serve ±12MB RSS
+terukur di codespace); untuk render visual persis, Chromium tetap menjadi rujukan.

@@ -1,4 +1,5 @@
 import http from 'node:http';
+import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,7 +8,6 @@ import { once } from 'node:events';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
-import puppeteer from 'puppeteer';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOMEPAGE = fs.readFileSync(path.join(HERE, 'homepage.html'));
@@ -18,7 +18,7 @@ const API_TOKEN = process.env.API_TOKEN || 'aistudio';
 const DEFAULT_KEEP_ALIVE = Number(process.env.KEEP_ALIVE_MS ?? 0);
 const MAX_KEEP_ALIVE = Number(process.env.MAX_KEEP_ALIVE_MS ?? 0);
 const MAX_SESSIONS = Number(process.env.MAX_SESSIONS ?? 0);
-const CHROME_PATH = process.env.CHROME_PATH || undefined;
+const LIGHTPANDA_PATH = process.env.LIGHTPANDA_PATH || process.env.CHROME_PATH || undefined;
 function pickBaseHome() {
   const candidates = [
     process.env.BROWSER_CDP_HOME,
@@ -38,46 +38,7 @@ function pickBaseHome() {
 const BASE_HOME = pickBaseHome();
 const PROVISION_TIMEOUT_MS = Number(process.env.PROVISION_TIMEOUT_MS || 360_000);
 const CDP_PATHS = new Set(['/devtools/browser', '/browser-run/devtools/browser']);
-const ENV_KEYS = new Set(['CHROME_PATH', 'FONTCONFIG_FILE', 'FONTCONFIG_PATH', 'PUPPETEER_CACHE_DIR']);
-
-function detectChromeMajor(bin) {
-  try {
-    if (bin && fs.existsSync(bin)) {
-      const out = execFileSync(bin, ['--version'], { encoding: 'utf8', timeout: 5000 });
-      const m = /\b(\d+)\.\d+\.\d+\.\d+\b/.exec(out);
-      if (m) return m[1];
-    }
-  } catch {}
-  return '148';
-}
-
-function buildChromeArgs(executablePath) {
-  const major = detectChromeMajor(executablePath);
-  const userAgent =
-    process.env.CHROME_USER_AGENT ||
-    `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
-  return [
-    '--no-sandbox',
-    '--disable-setuid-sandbox',
-    '--disable-dev-shm-usage',
-    '--disable-blink-features=AutomationControlled',
-    '--disable-gpu-sandbox',
-    '--use-gl=angle',
-    '--use-angle=swiftshader',
-    '--enable-webgl',
-    '--ignore-gpu-blocklist',
-    '--disable-crash-reporter',
-    '--disable-breakpad',
-    '--disable-features=Vulkan,AudioServiceOutOfProcess',
-    '--no-zygote',
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--window-size=1366,768',
-    '--lang=en-US,en',
-    `--user-agent=${userAgent}`,
-    ...(process.env.CHROME_EXTRA_ARGS || '').split(' ').filter(Boolean),
-  ];
-}
+const ENV_KEYS = new Set(['LIGHTPANDA_PATH']);
 
 const sessions = new Map();
 const log = (...args) => console.log(`[${new Date().toISOString()}]`, ...args);
@@ -117,45 +78,40 @@ function readEnvFile(file) {
 // Provisioning Chromium: berjalan DI BELAKANG setelah server listen,
 // sehingga PORT selalu siap untuk health check Cloud Run / AI Studio.
 // ---------------------------------------------------------------------------
-function safeExecutablePath() {
-  try {
-    const p = puppeteer.executablePath();
-    return p && !p.includes('chrome-headless-shell') ? p : null;
-  } catch {
-    return null;
+function findLightpanda() {
+  const candidates = [
+    process.env.LIGHTPANDA_PATH,
+    process.env.CHROME_PATH,
+    path.join(BASE_HOME, 'bin', 'lightpanda'),
+    path.join(HERE, '.browser-cdp-cache', 'bin', 'lightpanda'),
+    path.join(os.homedir(), '.local', 'bin', 'lightpanda'),
+  ].filter(Boolean);
+  for (const c of candidates) {
+    try { fs.accessSync(c, fs.constants.X_OK); return c; } catch {}
   }
+  try {
+    const p = execFileSync('which', ['lightpanda'], { encoding: 'utf8', timeout: 5000 }).trim();
+    if (p) return p;
+  } catch {}
+  return null;
 }
 
 let chromeState = {
-  status: CHROME_PATH && fs.existsSync(CHROME_PATH) ? 'ready' : 'provisioning',
-  chrome: CHROME_PATH || safeExecutablePath(),
+  status: findLightpanda() ? 'ready' : 'provisioning',
+  chrome: findLightpanda(),
   error: null,
   log: [],
   startedAt: null,
 };
 let provisionPromise = null;
 
-const PREBUILT_WRAPPER = path.join(HERE, '.browser-cdp-cache', 'chrome-wrapper.sh');
 let lastLaunchError = null;
 
-function wrapperWorks(bin) {
+function binaryWorks(bin) {
   try {
-    if (!fs.existsSync(bin)) return false;
+    if (!bin || !fs.existsSync(bin)) return false;
     fs.accessSync(bin, fs.constants.X_OK);
-    if (bin.includes('chrome-headless-shell')) return false;
-    const content = fs.readFileSync(bin, 'utf8');
-    if (content.includes('chrome-headless-shell')) return false;
-    const hasSystemNss =
-      fs.existsSync('/usr/lib/x86_64-linux-gnu/nss/libsoftokn3.so') ||
-      fs.existsSync('/lib/x86_64-linux-gnu/nss/libsoftokn3.so');
-    if (!hasSystemNss) {
-      const localNss = path.join(path.dirname(bin), 'root', 'usr/lib/x86_64-linux-gnu/nss/libsoftokn3.so');
-      const vendorNss = path.join(HERE, 'vendor', 'libs', 'libsoftokn3.so');
-      const hasLocalNss = content.includes('/nss') && fs.existsSync(localNss);
-      const hasVendorNss = content.includes('vendor/libs') && fs.existsSync(vendorNss);
-      if (!hasLocalNss && !hasVendorNss) return false;
-    }
-    execFileSync(bin, ['--version'], { stdio: 'ignore', timeout: 5000 });
+    execFileSync(bin, ['version'], { stdio: 'ignore', timeout: 5000 });
     return true;
   } catch {
     return false;
@@ -163,37 +119,63 @@ function wrapperWorks(bin) {
 }
 
 function applyEnvFile() {
-  if (wrapperWorks(PREBUILT_WRAPPER)) {
-    process.env.CHROME_PATH = PREBUILT_WRAPPER;
-    return { CHROME_PATH: PREBUILT_WRAPPER };
-  }
-  for (const dir of [BASE_HOME, '/tmp/browser-run-cdp']) {
+  for (const dir of [path.join(HERE, '.browser-cdp-cache'), BASE_HOME, '/tmp/browser-run-cdp']) {
     const file = path.join(dir, 'env.sh');
     if (!fs.existsSync(file)) continue;
     const vars = readEnvFile(file);
-    if (vars.CHROME_PATH && !wrapperWorks(vars.CHROME_PATH)) continue;
+    const cand = vars.LIGHTPANDA_PATH;
+    if (cand && !binaryWorks(cand)) continue;
     for (const [k, v] of Object.entries(vars)) process.env[k] = v;
-    return vars;
+    if (cand) return vars;
   }
   return {};
 }
 
-function ensureChrome() {
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port;
+      srv.close(() => resolve(p));
+    });
+    srv.on('error', reject);
+  });
+}
+
+async function waitLightpandaWs(port, child) {
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`lightpanda exited code=${child.exitCode}`);
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/json/version`);
+      if (r.ok) {
+        const j = await r.json();
+        if (j.webSocketDebuggerUrl) return j.webSocketDebuggerUrl;
+      }
+    } catch {}
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error('lightpanda serve timeout');
+}
+
+function ensureLightpanda() {
   if (provisionPromise) return provisionPromise;
   applyEnvFile();
-  if (process.env.CHROME_PATH && wrapperWorks(process.env.CHROME_PATH)) {
-    chromeState = { status: 'ready', chrome: process.env.CHROME_PATH, error: null, log: [], startedAt: null };
+  const existing = process.env.LIGHTPANDA_PATH || findLightpanda();
+  if (binaryWorks(existing)) {
+    process.env.LIGHTPANDA_PATH = existing;
+    chromeState = { status: 'ready', chrome: existing, error: null, log: [], startedAt: null };
     provisionPromise = Promise.resolve(true);
     return provisionPromise;
   }
 
   provisionPromise = new Promise((resolve) => {
     chromeState.startedAt = Date.now();
-    chromeState.log = ['memulai provisioning Chromium (non-root, async)…'];
-    log('memulai provisioning Chromium (non-root, async)…');
+    chromeState.log = ['memulai provisioning Lightpanda (non-root, async)…'];
+    log('memulai provisioning Lightpanda (non-root, async)…');
     let tail = '';
     let done = false;
-    const stripAnsi = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+    const stripAnsi = (x) => x.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
     const finish = (ok, error = null) => {
       if (done) return;
       done = true;
@@ -202,23 +184,21 @@ function ensureChrome() {
         applyEnvFile();
         chromeState = {
           status: 'ready',
-          chrome: process.env.CHROME_PATH || CHROME_PATH || safeExecutablePath(),
+          chrome: process.env.LIGHTPANDA_PATH || findLightpanda(),
           error: null,
           log: chromeState.log,
           startedAt: chromeState.startedAt,
         };
-        log('Chromium siap:', chromeState.chrome);
+        log('Lightpanda siap:', chromeState.chrome);
       } else {
         chromeState = { status: 'error', chrome: null, error, log: chromeState.log, startedAt: chromeState.startedAt };
-        log('Provisioning Chromium GAGAL:', error);
+        log('Provisioning Lightpanda GAGAL:', error);
       }
       resolve(ok);
     };
-
     const appendOutput = (d) => {
       const chunk = stripAnsi(String(d));
       tail = (tail + chunk).slice(-8000);
-      // Split on \n first, keeping the latest \r segment per line so download progress bars stay concise.
       const lines = tail
         .split('\n')
         .map((line) => {
@@ -233,8 +213,7 @@ function ensureChrome() {
         if (line) log(line);
       }
     };
-
-    const child = spawn('bash', ['ensure-chrome.sh'], {
+    const child = spawn('bash', ['ensure-lightpanda.sh'], {
       cwd: HERE,
       env: { ...process.env, BROWSER_CDP_HOME: BASE_HOME },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -254,6 +233,7 @@ function ensureChrome() {
   });
   return provisionPromise;
 }
+const ensureChrome = ensureLightpanda;
 
 let lastCpuSample = os.cpus().map((c) => c.times);
 
@@ -357,6 +337,9 @@ const server = http.createServer((req, res) => {
       status: 'ok',
       activeSessions: sessions.size,
       maxSessions: MAX_SESSIONS,
+      engine: 'lightpanda',
+      lightpandaReady: chromeState.status,
+      lightpanda: chromeState.chrome,
       chromeReady: chromeState.status,
       chrome: chromeState.chrome,
       ...(elapsedSec !== undefined ? { chromeElapsedSec: elapsedSec } : {}),
@@ -455,7 +438,7 @@ wss.on('connection', async (client, { keepAlive }) => {
   const sessionId = crypto.randomUUID();
   const userDataDir = path.join(BASE_HOME, 'profiles', sessionId);
   const pendingFromClient = [];
-  let browser;
+  let lpChild;
   let upstream;
   let timer;
   let closed = false;
@@ -467,7 +450,7 @@ wss.on('connection', async (client, { keepAlive }) => {
     pendingFromClient.length = 0;
     sessions.delete(sessionId);
     try { upstream?.close(); } catch {}
-    try { await browser?.close(); } catch {}
+    try { if (lpChild) { lpChild.kill('SIGTERM'); setTimeout(() => { try { lpChild.kill('SIGKILL'); } catch {} }, 2000).unref?.(); } } catch {}
     try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
     log(`session=${sessionId} closed (active=${sessions.size})`);
   };
@@ -508,55 +491,18 @@ wss.on('connection', async (client, { keepAlive }) => {
   touch();
 
   try {
-    fs.mkdirSync(userDataDir, { recursive: true });
-    fs.mkdirSync(path.join(BASE_HOME, '.local', 'share', 'pki', 'nssdb'), { recursive: true });
-    const fcCacheDir = path.join(BASE_HOME, 'fontconfig-cache');
-    fs.mkdirSync(fcCacheDir, { recursive: true });
-    const escapeXml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const vendorFontsDir = path.join(HERE, 'vendor', 'fonts');
-    const fcFile = path.join(BASE_HOME, 'fonts.conf');
-    fs.writeFileSync(
-      fcFile,
-      [
-        '<?xml version="1.0"?>',
-        '<!DOCTYPE fontconfig SYSTEM "fonts.dtd">',
-        '<fontconfig>',
-        '  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>',
-        `  <dir>${escapeXml(vendorFontsDir)}</dir>`,
-        '  <dir>/usr/share/fonts</dir>',
-        '  <dir>/usr/local/share/fonts</dir>',
-        `  <cachedir>${escapeXml(fcCacheDir)}</cachedir>`,
-        '  <alias><family>sans-serif</family><prefer><family>Liberation Sans</family></prefer></alias>',
-        '  <alias><family>serif</family><prefer><family>Liberation Serif</family></prefer></alias>',
-        '  <alias><family>monospace</family><prefer><family>Liberation Mono</family></prefer></alias>',
-        '  <alias><family>system-ui</family><prefer><family>Liberation Sans</family></prefer></alias>',
-        '</fontconfig>',
-        '',
-      ].join('\n')
-    );
-    const vendorLibsDir = path.join(HERE, 'vendor', 'libs');
-    const currentLdPath = process.env.LD_LIBRARY_PATH || '';
-    const ldPathWithVendor = fs.existsSync(vendorLibsDir) && !currentLdPath.split(':').includes(vendorLibsDir)
-      ? [vendorLibsDir, currentLdPath].filter(Boolean).join(':')
-      : currentLdPath;
-    const executablePath = process.env.CHROME_PATH || CHROME_PATH || safeExecutablePath() || undefined;
-    browser = await puppeteer.launch({
-      headless: true,
-      executablePath,
-      userDataDir,
-      ignoreDefaultArgs: ['--enable-automation'],
-      args: buildChromeArgs(executablePath),
-      env: {
-        ...process.env,
-        ...(ldPathWithVendor ? { LD_LIBRARY_PATH: ldPathWithVendor } : {}),
-        HOME: BASE_HOME,
-        XDG_CONFIG_HOME: path.join(BASE_HOME, 'config'),
-        XDG_CACHE_HOME: path.join(BASE_HOME, 'cache'),
-        FONTCONFIG_FILE: fcFile,
-      },
-      defaultViewport: null,
-      dumpio: Boolean(process.env.CHROME_DUMPIO),
+    const lpBin = process.env.LIGHTPANDA_PATH || findLightpanda();
+    if (!lpBin) throw new Error('lightpanda binary not found (provisioning belum siap)');
+    const port = await getFreePort();
+    let chromeStderr = '';
+    let exitInfo = '';
+    lpChild = spawn(lpBin, ['serve', '--host', '127.0.0.1', '--port', String(port)], {
+      env: { ...process.env, LIGHTPANDA_DISABLE_TELEMETRY: process.env.LIGHTPANDA_DISABLE_TELEMETRY ?? 'true' },
+      stdio: ['ignore', 'ignore', 'pipe'],
     });
+    lpChild.stderr?.on('data', (d) => { chromeStderr = (chromeStderr + String(d)).slice(-2000); });
+    lpChild.once('exit', (code, signal) => { exitInfo = signal ? `signal=${signal}` : `code=${code}`; });
+    const wsUrl = await waitLightpandaWs(port, lpChild);
     lastLaunchError = null;
 
     if (closed || client.readyState !== WebSocket.OPEN) {
@@ -564,19 +510,7 @@ wss.on('connection', async (client, { keepAlive }) => {
       return;
     }
 
-    const proc = browser.process();
-    let chromeStderr = '';
-    let exitInfo = '';
-    if (proc?.stderr) {
-      proc.stderr.on('data', (d) => {
-        chromeStderr = (chromeStderr + String(d)).slice(-2000);
-      });
-    }
-    proc?.once('exit', (exitCode, signal) => {
-      exitInfo = signal ? `signal=${signal}` : `code=${exitCode}`;
-    });
-
-    upstream = new WebSocket(browser.wsEndpoint(), { maxPayload: 100 * 1024 * 1024 });
+    upstream = new WebSocket(wsUrl, { maxPayload: 100 * 1024 * 1024 });
     await once(upstream, 'open');
 
     upstream.on('message', (data, isBinary) => forwardToClient(data, isBinary));
@@ -601,7 +535,7 @@ wss.on('connection', async (client, { keepAlive }) => {
     sessions.set(sessionId, {
       createdAt: new Date().toISOString(),
       keepAliveMs: keepAlive,
-      browserPid: browser.process()?.pid ?? null,
+      browserPid: lpChild?.pid ?? null,
     });
 
     const buffered = pendingFromClient.length;
@@ -611,7 +545,7 @@ wss.on('connection', async (client, { keepAlive }) => {
     pendingFromClient.length = 0;
 
     touch();
-    log(`session=${sessionId} acquired (keep_alive=${keepAlive}ms, pid=${browser.process()?.pid}, buffered=${buffered}, active=${sessions.size})`);
+    log(`session=${sessionId} acquired (keep_alive=${keepAlive}ms, pid=${lpChild?.pid}, buffered=${buffered}, active=${sessions.size})`);
   } catch (err) {
     lastLaunchError = err.message;
     log(`session=${sessionId} failed: ${err.message}`);
