@@ -127,3 +127,7 @@ Catatan batasan Moli: tidak ada rendering piksel Blink — hasil `Page.captureSc
 berasal dari layout aproksimasinya (bukan pixel-accurate), dan sebagian Web API/SPA berat
 tidak ter-cover. Untuk scraping/DOM/agen hemat RAM ini jauh lebih ringan (idle serve ±12MB RSS
 terukur di codespace); untuk render visual persis, Chromium tetap menjadi rujukan.
+
+## Ubuntu 22.04 (Jammy) devcontainer
+
+Repo ini menyertakan .devcontainer/devcontainer.json berbasis mcr.microsoft.com/devcontainers/base:ubuntu22.04 agar lingkungan codespace cocok dengan machine AI Studio (Jammy, glibc 2.35). File di vendor/moli-libs adalah salinan dari paket Ubuntu 22.04 (jammy/jammy-updates), sehingga semua simbol GLIBC yang dibutuhkan tidak melebihi 2.35.

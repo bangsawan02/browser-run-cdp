@@ -1,0 +1,9 @@
+{
+  "name": "Ubuntu 22.04 (Jammy) - browser-run-cdp",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu22.04",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" },
+    "ghcr.io/devcontainers/features/common-utils:2": {}
+  },
+  "postCreateCommand": "curl -fsSL https://bun.sh/install | bash"
+}
