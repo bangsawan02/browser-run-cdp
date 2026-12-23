@@ -64,14 +64,6 @@ find_chrome() {
   fi
   for dir in "${dirs[@]}"; do
     [ -d "$dir" ] || continue
-    found="$(find "$dir" -type f -path '*/chrome-headless-shell-linux64/chrome-headless-shell' -print -quit 2>/dev/null || true)"
-    if [ -n "$found" ] && [ -x "$found" ]; then
-      printf '%s' "$found"
-      return 0
-    fi
-  done
-  for dir in "${dirs[@]}"; do
-    [ -d "$dir" ] || continue
     found="$(find "$dir" -type f -path '*/chrome-linux64/chrome' -print -quit 2>/dev/null || true)"
     if [ -n "$found" ] && [ -x "$found" ]; then
       printf '%s' "$found"
@@ -80,7 +72,7 @@ find_chrome() {
   done
   if [ "${PREBUILD_INTO_BASE:-0}" != "1" ] && [ -d "$ROOT_DIR/node_modules/puppeteer" ]; then
     found="$(cd "$ROOT_DIR" && node -e "import('puppeteer').then(p => { try { console.log(p.default.executablePath() || ''); } catch {} })" 2>/dev/null || true)"
-    if [ -n "$found" ] && [ -x "$found" ]; then
+    if [ -n "$found" ] && [ -x "$found" ] && [[ "$found" != *chrome-headless-shell* ]]; then
       printf '%s' "$found"
       return 0
     fi
@@ -118,29 +110,32 @@ is_corrupt_binary() {
   return 1
 }
 
-download_fast_headless_shell() {
+download_fast_chrome() {
   local ver=""
-  ver="$(cd "$ROOT_DIR" && node -e "import('puppeteer').then(p => { const m = String(p.default.executablePath()||'').match(/linux-([0-9.]+)/); if (m) console.log(m[1]); })" 2>/dev/null || true)"
+  ver="$(cd "$ROOT_DIR" && node -e "import('puppeteer-core/internal/revisions.js').then(r => { if (r.PUPPETEER_REVISIONS?.chrome) console.log(r.PUPPETEER_REVISIONS.chrome); }).catch(() => {})" 2>/dev/null || true)"
+  if [ -z "$ver" ]; then
+    ver="$(cd "$ROOT_DIR" && node -e "import('puppeteer').then(p => { try { const m = String(p.default.executablePath()||'').match(/linux-([0-9.]+)/); if (m) console.log(m[1]); } catch {} })" 2>/dev/null || true)"
+  fi
   [ -n "$ver" ] || return 1
   command -v curl >/dev/null 2>&1 || return 1
 
-  local url="https://storage.googleapis.com/chrome-for-testing-public/${ver}/linux64/chrome-headless-shell-linux64.zip"
-  local zip="$BASE/chrome-headless-shell-${ver}.zip.part"
-  local parent="$PUPPETEER_CACHE_DIR/chrome-headless-shell"
+  local url="https://storage.googleapis.com/chrome-for-testing-public/${ver}/linux64/chrome-linux64.zip"
+  local zip="$BASE/chrome-${ver}.zip.part"
+  local parent="$PUPPETEER_CACHE_DIR/chrome"
   local dest="$parent/linux-${ver}"
   local stage="$parent/.linux-${ver}.tmp"
 
   rm -rf "$stage" "$zip"
   mkdir -p "$parent" "$stage"
 
-  log "Mengunduh chrome-headless-shell ${ver} via curl…"
-  if ! curl -fSL --retry 2 --connect-timeout 15 --max-time 240 -o "$zip" "$url" 2>&1; then
+  log "Mengunduh full Chrome ${ver} via curl…"
+  if ! curl -fSL --retry 2 --connect-timeout 15 --max-time 300 -o "$zip" "$url" 2>&1; then
     log "WARN: curl download gagal"
     rm -rf "$stage" "$zip"
     return 1
   fi
 
-  log "Mengekstrak arsip chrome-headless-shell…"
+  log "Mengekstrak arsip Chrome…"
   if command -v unzip >/dev/null 2>&1; then
     if ! unzip -qo "$zip" -d "$stage"; then
       log "WARN: unzip gagal"
@@ -153,7 +148,6 @@ download_fast_headless_shell() {
       rm -rf "$stage" "$zip"
       return 1
     fi
-    chmod +x "$stage/chrome-headless-shell-linux64/chrome-headless-shell" 2>/dev/null || true
   elif [ -f "$ROOT_DIR/node_modules/extract-zip/index.js" ]; then
     log "Ekstrak via Node extract-zip…"
     if ! (cd "$ROOT_DIR" && node -e "import('extract-zip').then(m => m.default(process.argv[1], { dir: process.argv[2] }))" "$zip" "$stage"); then
@@ -168,23 +162,28 @@ download_fast_headless_shell() {
   fi
 
   rm -f "$zip"
-  if [ ! -f "$stage/chrome-headless-shell-linux64/chrome-headless-shell" ]; then
+  if [ ! -f "$stage/chrome-linux64/chrome" ]; then
     log "WARN: binary tidak ditemukan setelah ekstrak"
     rm -rf "$stage"
     return 1
   fi
-  chmod +x "$stage/chrome-headless-shell-linux64/chrome-headless-shell"
+  chmod +x "$stage/chrome-linux64/chrome" \
+    "$stage/chrome-linux64/chrome_crashpad_handler" \
+    "$stage/chrome-linux64/chrome-wrapper" \
+    "$stage/chrome-linux64/xdg-mime" \
+    "$stage/chrome-linux64/xdg-settings" 2>/dev/null || true
+  chmod +x "$stage/chrome-linux64"/*.so* 2>/dev/null || true
   rm -rf "$dest"
   mv "$stage" "$dest"
-  log "Ekstrak selesai: $dest/chrome-headless-shell-linux64/chrome-headless-shell"
+  log "Ekstrak selesai: $dest/chrome-linux64/chrome"
   return 0
 }
 
 CHROME="${CHROME_PATH:-}"
-# Jika CHROME_PATH menunjuk wrapper lama, pakai binary aslinya
+# Jika CHROME_PATH menunjuk wrapper lama atau chrome-headless-shell, cari/pasang full chrome
 if [ -n "$CHROME" ] && [ -x "$CHROME" ]; then
   case "$CHROME" in
-    *chrome-wrapper.sh) CHROME="" ;;
+    *chrome-wrapper.sh|*chrome-headless-shell*) CHROME="" ;;
   esac
 fi
 if [ -z "$CHROME" ] || [ ! -x "$CHROME" ]; then
@@ -198,18 +197,18 @@ if [ -n "$CHROME" ] && is_corrupt_binary "$CHROME"; then
   CHROME=""
 fi
 if [ -z "$CHROME" ]; then
-  download_fast_headless_shell || true
+  download_fast_chrome || true
   CHROME="$(find_chrome)"
 fi
 if [ -z "$CHROME" ]; then
-  log "Fallback: unduh chrome-headless-shell via puppeteer CLI (atomic staging)"
+  log "Fallback: unduh Chrome via puppeteer CLI (atomic staging)"
   STAGE_CACHE="$BASE/puppeteer.staging"
   rm -rf "$STAGE_CACHE"
   mkdir -p "$STAGE_CACHE"
   : > "$BASE/install.log"
-  if (cd "$ROOT_DIR" && PUPPETEER_CACHE_DIR="$STAGE_CACHE" timeout 240 ./node_modules/.bin/puppeteer browsers install chrome-headless-shell 2>&1 | tee "$BASE/install.log" >&2); then
-    mkdir -p "$PUPPETEER_CACHE_DIR/chrome-headless-shell"
-    cp -a "$STAGE_CACHE/chrome-headless-shell/." "$PUPPETEER_CACHE_DIR/chrome-headless-shell/" 2>/dev/null || true
+  if (cd "$ROOT_DIR" && PUPPETEER_CACHE_DIR="$STAGE_CACHE" timeout 300 ./node_modules/.bin/puppeteer browsers install chrome 2>&1 | tee "$BASE/install.log" >&2); then
+    mkdir -p "$PUPPETEER_CACHE_DIR/chrome"
+    cp -a "$STAGE_CACHE/chrome/." "$PUPPETEER_CACHE_DIR/chrome/" 2>/dev/null || true
     rm -rf "$STAGE_CACHE"
   else
     log "WARN: puppeteer CLI gagal/timeout: $(tail -c 400 "$BASE/install.log" | tr '\r\n' ' ')"
@@ -304,20 +303,13 @@ bundled_libs_ready() {
   chrome_works "$BUNDLED_LIBS"
 }
 
-# Prioritaskan vendor/libs (offline, Ubuntu 22.04 / GLIBC <= 2.34) sebelum apt-get.
-# Saat postinstall (PREBUILD_INTO_BASE=1), selalu pakai vendor/libs jika valid agar
-# chrome-wrapper.sh portabel untuk Cloud Run tanpa mengandalkan library container build.
+# Prioritaskan vendor/libs (offline) sebelum library sistem / apt-get.
 PREBUILD_SKIP_APT=0
 if [ "${FORCE_DEB_FETCH:-0}" != "1" ] && bundled_libs_ready; then
-  if [ "${PREBUILD_INTO_BASE:-0}" = "1" ] || [ -n "$(missing_libs)" ] || ! nss_ready_in "$LD_NSS" || ! chrome_works ""; then
-    FINAL_LDPATH="$BUNDLED_LIBS"
-    [ -f "$BUNDLED_FONT_CONF" ] && FONT_EXPORT="export FONTCONFIG_FILE=\"$BUNDLED_FONT_CONF\""
-    PREBUILD_SKIP_APT=1
-    log "Library bawaan vendor/libs mencukupi (offline)"
-  else
-    USE_SYSTEM_LIBS=1
-    log "Library sistem sudah mencukupi"
-  fi
+  FINAL_LDPATH="$BUNDLED_LIBS"
+  [ -f "$BUNDLED_FONT_CONF" ] && FONT_EXPORT="export FONTCONFIG_FILE=\"$BUNDLED_FONT_CONF\""
+  PREBUILD_SKIP_APT=1
+  log "Library bawaan vendor/libs digunakan (offline)"
 elif { [ "${PREBUILD_LIBS:-0}" = "1" ] || [ "${PREBUILD_LIBS:-0}" = "auto" ]; } && [ "${FORCE_DEB_FETCH:-0}" != "1" ]; then
   if prebuild_libs_ready; then
     FINAL_LDPATH="$LD_ALL"

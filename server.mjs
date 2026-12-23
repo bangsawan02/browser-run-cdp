@@ -15,9 +15,9 @@ const HOMEPAGE = fs.readFileSync(path.join(HERE, 'homepage.html'));
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT || 3000);
 const API_TOKEN = process.env.API_TOKEN || 'aistudio';
-const DEFAULT_KEEP_ALIVE = Number(process.env.KEEP_ALIVE_MS || 600_000);
-const MAX_KEEP_ALIVE = Number(process.env.MAX_KEEP_ALIVE_MS || 3_600_000);
-const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 4);
+const DEFAULT_KEEP_ALIVE = Number(process.env.KEEP_ALIVE_MS ?? 0);
+const MAX_KEEP_ALIVE = Number(process.env.MAX_KEEP_ALIVE_MS ?? 0);
+const MAX_SESSIONS = Number(process.env.MAX_SESSIONS ?? 0);
 const CHROME_PATH = process.env.CHROME_PATH || undefined;
 function pickBaseHome() {
   const candidates = [
@@ -40,23 +40,44 @@ const PROVISION_TIMEOUT_MS = Number(process.env.PROVISION_TIMEOUT_MS || 360_000)
 const CDP_PATHS = new Set(['/devtools/browser', '/browser-run/devtools/browser']);
 const ENV_KEYS = new Set(['CHROME_PATH', 'FONTCONFIG_FILE', 'FONTCONFIG_PATH', 'PUPPETEER_CACHE_DIR']);
 
-const CHROME_ARGS = [
-  '--no-sandbox',
-  '--disable-setuid-sandbox',
-  '--disable-dev-shm-usage',
-  '--disable-background-networking',
-  '--disable-extensions',
-  '--disable-gpu',
-  '--disable-gpu-sandbox',
-  '--disable-gpu-compositing',
-  '--disable-crash-reporter',
-  '--disable-breakpad',
-  '--disable-features=Vulkan,AudioServiceOutOfProcess',
-  '--no-zygote',
-  '--no-first-run',
-  '--no-default-browser-check',
-  ...(process.env.CHROME_EXTRA_ARGS || '').split(' ').filter(Boolean),
-];
+function detectChromeMajor(bin) {
+  try {
+    if (bin && fs.existsSync(bin)) {
+      const out = execFileSync(bin, ['--version'], { encoding: 'utf8', timeout: 5000 });
+      const m = /\b(\d+)\.\d+\.\d+\.\d+\b/.exec(out);
+      if (m) return m[1];
+    }
+  } catch {}
+  return '148';
+}
+
+function buildChromeArgs(executablePath) {
+  const major = detectChromeMajor(executablePath);
+  const userAgent =
+    process.env.CHROME_USER_AGENT ||
+    `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+  return [
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+    '--disable-dev-shm-usage',
+    '--disable-blink-features=AutomationControlled',
+    '--disable-gpu-sandbox',
+    '--use-gl=angle',
+    '--use-angle=swiftshader',
+    '--enable-webgl',
+    '--ignore-gpu-blocklist',
+    '--disable-crash-reporter',
+    '--disable-breakpad',
+    '--disable-features=Vulkan,AudioServiceOutOfProcess',
+    '--no-zygote',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--window-size=1366,768',
+    '--lang=en-US,en',
+    `--user-agent=${userAgent}`,
+    ...(process.env.CHROME_EXTRA_ARGS || '').split(' ').filter(Boolean),
+  ];
+}
 
 const sessions = new Map();
 const log = (...args) => console.log(`[${new Date().toISOString()}]`, ...args);
@@ -96,9 +117,18 @@ function readEnvFile(file) {
 // Provisioning Chromium: berjalan DI BELAKANG setelah server listen,
 // sehingga PORT selalu siap untuk health check Cloud Run / AI Studio.
 // ---------------------------------------------------------------------------
+function safeExecutablePath() {
+  try {
+    const p = puppeteer.executablePath();
+    return p && !p.includes('chrome-headless-shell') ? p : null;
+  } catch {
+    return null;
+  }
+}
+
 let chromeState = {
   status: CHROME_PATH && fs.existsSync(CHROME_PATH) ? 'ready' : 'provisioning',
-  chrome: CHROME_PATH || puppeteer.executablePath(),
+  chrome: CHROME_PATH || safeExecutablePath(),
   error: null,
   log: [],
   startedAt: null,
@@ -112,11 +142,13 @@ function wrapperWorks(bin) {
   try {
     if (!fs.existsSync(bin)) return false;
     fs.accessSync(bin, fs.constants.X_OK);
+    if (bin.includes('chrome-headless-shell')) return false;
+    const content = fs.readFileSync(bin, 'utf8');
+    if (content.includes('chrome-headless-shell')) return false;
     const hasSystemNss =
       fs.existsSync('/usr/lib/x86_64-linux-gnu/nss/libsoftokn3.so') ||
       fs.existsSync('/lib/x86_64-linux-gnu/nss/libsoftokn3.so');
     if (!hasSystemNss) {
-      const content = fs.readFileSync(bin, 'utf8');
       const localNss = path.join(path.dirname(bin), 'root', 'usr/lib/x86_64-linux-gnu/nss/libsoftokn3.so');
       const vendorNss = path.join(HERE, 'vendor', 'libs', 'libsoftokn3.so');
       const hasLocalNss = content.includes('/nss') && fs.existsSync(localNss);
@@ -170,7 +202,7 @@ function ensureChrome() {
         applyEnvFile();
         chromeState = {
           status: 'ready',
-          chrome: process.env.CHROME_PATH || CHROME_PATH || puppeteer.executablePath(),
+          chrome: process.env.CHROME_PATH || CHROME_PATH || safeExecutablePath(),
           error: null,
           log: chromeState.log,
           startedAt: chromeState.startedAt,
@@ -343,10 +375,11 @@ const server = http.createServer((req, res) => {
     return res.end(HOMEPAGE);
   }
   if (req.method === 'GET' && url.pathname === '/api') {
+    const qs = DEFAULT_KEEP_ALIVE > 0 ? `?keep_alive=${DEFAULT_KEEP_ALIVE}` : '';
     return sendJson(res, 200, {
       service: 'browser-run-cdp',
       compatibleWith: 'Cloudflare Browser Run CDP',
-      connect: `ws://${req.headers.host || `${HOST}:${PORT}`}/devtools/browser?keep_alive=${DEFAULT_KEEP_ALIVE}`,
+      connect: `ws://${req.headers.host || `${HOST}:${PORT}`}/devtools/browser${qs}`,
       auth: 'Authorization: Bearer <token> atau ?access_token=<token>',
       health: '/health',
       homepage: '/',
@@ -375,7 +408,7 @@ server.on('upgrade', async (req, socket, head) => {
     });
   }
 
-  if (sessions.size >= MAX_SESSIONS) {
+  if (MAX_SESSIONS > 0 && sessions.size >= MAX_SESSIONS) {
     return rejectUpgrade(socket, '429 Too Many Requests', 'Session limit reached', {
       maxSessions: MAX_SESSIONS,
       activeSessions: sessions.size,
@@ -395,10 +428,23 @@ server.on('upgrade', async (req, socket, head) => {
     }
   }
 
-  const requested = Number(url.searchParams.get('keep_alive') ?? DEFAULT_KEEP_ALIVE);
-  const keepAlive = Number.isFinite(requested)
-    ? Math.min(Math.max(Math.trunc(requested), 1000), MAX_KEEP_ALIVE)
-    : DEFAULT_KEEP_ALIVE;
+  const rawKeepAlive = url.searchParams.get('keep_alive');
+  let keepAlive = DEFAULT_KEEP_ALIVE > 0 ? DEFAULT_KEEP_ALIVE : 0;
+  if (rawKeepAlive !== null && rawKeepAlive !== '') {
+    if (rawKeepAlive === '0' || rawKeepAlive === 'unlimited' || rawKeepAlive === 'infinite') {
+      keepAlive = 0;
+    } else {
+      const requested = Number(rawKeepAlive);
+      if (Number.isFinite(requested)) {
+        if (requested <= 0) {
+          keepAlive = 0;
+        } else {
+          const clamped = Math.max(Math.trunc(requested), 1000);
+          keepAlive = MAX_KEEP_ALIVE > 0 ? Math.min(clamped, MAX_KEEP_ALIVE) : clamped;
+        }
+      }
+    }
+  }
 
   wss.handleUpgrade(req, socket, head, (client) => {
     wss.emit('connection', client, { keepAlive });
@@ -428,11 +474,13 @@ wss.on('connection', async (client, { keepAlive }) => {
 
   const touch = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => {
-      log(`session=${sessionId} keep_alive expired after ${keepAlive}ms`);
-      try { client.close(4001, 'keep_alive expired'); } catch {}
-      cleanup();
-    }, keepAlive);
+    if (keepAlive > 0) {
+      timer = setTimeout(() => {
+        log(`session=${sessionId} keep_alive expired after ${keepAlive}ms`);
+        try { client.close(4001, 'keep_alive expired'); } catch {}
+        cleanup();
+      }, keepAlive);
+    }
   };
 
   const forwardToClient = (data, isBinary) => {
@@ -486,13 +534,21 @@ wss.on('connection', async (client, { keepAlive }) => {
         '',
       ].join('\n')
     );
+    const vendorLibsDir = path.join(HERE, 'vendor', 'libs');
+    const currentLdPath = process.env.LD_LIBRARY_PATH || '';
+    const ldPathWithVendor = fs.existsSync(vendorLibsDir) && !currentLdPath.split(':').includes(vendorLibsDir)
+      ? [vendorLibsDir, currentLdPath].filter(Boolean).join(':')
+      : currentLdPath;
+    const executablePath = process.env.CHROME_PATH || CHROME_PATH || safeExecutablePath() || undefined;
     browser = await puppeteer.launch({
       headless: true,
-      executablePath: process.env.CHROME_PATH || CHROME_PATH,
+      executablePath,
       userDataDir,
-      args: CHROME_ARGS,
+      ignoreDefaultArgs: ['--enable-automation'],
+      args: buildChromeArgs(executablePath),
       env: {
         ...process.env,
+        ...(ldPathWithVendor ? { LD_LIBRARY_PATH: ldPathWithVendor } : {}),
         HOME: BASE_HOME,
         XDG_CONFIG_HOME: path.join(BASE_HOME, 'config'),
         XDG_CACHE_HOME: path.join(BASE_HOME, 'cache'),
@@ -583,7 +639,7 @@ server.listen(PORT, HOST, () => {
   console.log('='.repeat(64));
   console.log('Cloudflare Browser Run compatible CDP endpoint');
   console.log(`  HTTP     : http://${HOST}:${PORT}/`);
-  console.log(`  WS       : ws://${HOST}:${PORT}/devtools/browser?keep_alive=${DEFAULT_KEEP_ALIVE}`);
+  console.log(`  WS       : ws://${HOST}:${PORT}/devtools/browser${DEFAULT_KEEP_ALIVE > 0 ? `?keep_alive=${DEFAULT_KEEP_ALIVE}` : ''}`);
   console.log(`  Health   : http://${HOST}:${PORT}/health`);
   console.log(`  API_TOKEN: ${process.env.API_TOKEN ? '(configured)' : '(default)'}`);
   console.log('='.repeat(64));

@@ -197,8 +197,8 @@
         <button id="toggleToken">Tampil</button>
       </div>
 
-      <label>keep_alive (ms, idle timeout)</label>
-      <input id="keepAlive" type="number" value="600000" min="1000" step="1000">
+      <label>keep_alive (ms, idle timeout — 0 = tak terbatas)</label>
+      <input id="keepAlive" type="number" value="0" min="0" step="1000">
 
       <div class="stats">
         <div class="stat"><div class="k">Sesi aktif</div><div class="v" id="statSessions">–</div></div>
@@ -286,7 +286,7 @@
   </div>
 
   <footer>
-    Sesi diisolasi per koneksi WebSocket · ditutup saat klien disconnect atau <code>keep_alive</code> habis ·
+    Sesi diisolasi per koneksi WebSocket · ditutup saat klien disconnect (atau jika <code>keep_alive &gt; 0</code> habis) ·
     endpoint <code>/health</code> untuk status · kompatibel dengan Cloudflare Browser Run CDP.
   </footer>
 </div>
@@ -295,7 +295,7 @@
 const $ = (id) => document.getElementById(id);
 const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
 const wsBase = `${proto}//${location.host}/devtools/browser`;
-$('wsUrl').value = `${wsBase}?keep_alive=600000`;
+$('wsUrl').value = wsBase;
 
 function log(msg, cls = '') {
   const line = document.createElement('div');
@@ -382,7 +382,8 @@ $('btnStart').onclick = async () => {
       setBusy(false);
       return;
     }
-    const keep = Number($('keepAlive').value) || 600000;
+    const rawKeep = $('keepAlive').value.trim();
+    const keep = rawKeep === '' ? 0 : Math.max(0, Math.trunc(Number(rawKeep) || 0));
     const endpoint = `${wsBase}?keep_alive=${keep}&access_token=${encodeURIComponent(token)}`;
     log(`Menghubungkan ke ${wsBase} …`);
     ws = new WebSocket(endpoint);
@@ -516,7 +517,7 @@ await browser.close();`,
 };
 let activeTab = 'puppeteer';
 function renderSnippet() {
-  $('snippetUrl').value = `${wsBase}?keep_alive=600000`;
+  $('snippetUrl').value = wsBase;
   $('snippet').textContent = snippets[activeTab].replaceAll('ENDPOINT', $('snippetUrl').value);
 }
 $('tabs').onclick = (e) => {
@@ -536,10 +537,13 @@ async function refreshHealth() {
   try {
     const h = await fetch('/health', { cache: 'no-store' }).then((r) => r.json());
     const ready = h.chromeReady || 'ready';
-    $('healthBadge').textContent = `${ready === 'ready' ? 'ok' : ready} · ${h.activeSessions}/${h.maxSessions} sesi`;
+    const maxLabel = h.maxSessions > 0 ? h.maxSessions : '∞';
+    $('healthBadge').textContent = `${ready === 'ready' ? 'ok' : ready} · ${h.activeSessions}/${maxLabel} sesi`;
     $('healthBadge').title = h.chromeError || '';
-    $('statSessions').textContent = `${h.activeSessions} / ${h.maxSessions}`;
-    $('statMax').textContent = `${Math.round(h.keepAliveDefaultMs / 60000)} menit`;
+    $('statSessions').textContent = `${h.activeSessions} / ${maxLabel}`;
+    $('statMax').textContent = h.keepAliveDefaultMs > 0
+      ? `${Math.round(h.keepAliveDefaultMs / 60000)} menit`
+      : 'Tak terbatas';
     const m = /Chrome\/([0-9.]+)/.exec(h.chrome || '') || h.chrome?.match(/([0-9]{2,})\.[0-9]+/);
     $('statChrome').textContent = ready !== 'ready' ? ready : (m ? `Chrome ${m[1]}` : (h.chrome ? h.chrome.split('/').pop().slice(0, 16) : '–'));
     $('statChrome').title = h.chromeError || h.chrome || '';
