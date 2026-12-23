@@ -21,6 +21,8 @@ fi
 BIN_DIR="$BASE/bin"
 BIN="$BIN_DIR/moli"
 mkdir -p "$BIN_DIR"
+if [ -d "$ROOT_DIR/vendor/moli-libs" ]; then export LD_LIBRARY_PATH="$ROOT_DIR/vendor/moli-libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi
+if [ -f "$ROOT_DIR/vendor/moli-fonts/fonts.conf" ]; then export FONTCONFIG_FILE="$ROOT_DIR/vendor/moli-fonts/fonts.conf"; fi
 
 log() { printf '[ensure-moli] %s\n' "$*" >&2; }
 works() { [ -x "$1" ] && "$1" --version >/dev/null 2>&1; }
@@ -64,6 +66,8 @@ fi
 
 cat > "$BASE/env.sh" <<EOF
 export MOLI_PATH="$BIN"
+if [ -d "$ROOT_DIR/vendor/moli-libs" ]; then export LD_LIBRARY_PATH="$ROOT_DIR/vendor/moli-libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi
+if [ -f "$ROOT_DIR/vendor/moli-fonts/fonts.conf" ]; then export FONTCONFIG_FILE="$ROOT_DIR/vendor/moli-fonts/fonts.conf"; fi
 EOF
 
 log "SIAP: $("$BIN" --version | head -1) di $BIN"

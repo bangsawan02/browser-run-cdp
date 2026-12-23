@@ -11,6 +11,17 @@ import { WebSocket, WebSocketServer } from 'ws';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOMEPAGE = fs.readFileSync(path.join(HERE, 'homepage.html'));
+const MOLI_LIBS = path.join(HERE, 'vendor', 'moli-libs');
+if (fs.existsSync(MOLI_LIBS)) {
+  const cur = process.env.LD_LIBRARY_PATH || '';
+  if (!cur.split(':').includes(MOLI_LIBS)) {
+    process.env.LD_LIBRARY_PATH = [MOLI_LIBS, cur].filter(Boolean).join(':');
+  }
+}
+const MOLI_FONTCONFIG = path.join(HERE, 'vendor', 'moli-fonts', 'fonts.conf');
+if (fs.existsSync(MOLI_FONTCONFIG) && !process.env.FONTCONFIG_FILE) {
+  process.env.FONTCONFIG_FILE = MOLI_FONTCONFIG;
+}
 
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT || 3000);
