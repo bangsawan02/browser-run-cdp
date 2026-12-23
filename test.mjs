@@ -12,7 +12,7 @@ assert.ok(API_TOKEN, 'API_TOKEN wajib diset');
 const health = await fetch(`${BASE}/health`).then((r) => r.json());
 assert.equal(health.status, 'ok');
 assert.equal(health.auth, 'bearer or access_token');
-assert.equal(health.engine, 'lightpanda');
+assert.equal(health.engine, 'moli');
 console.log('health:', health);
 
 // 1. Tanpa token harus ditolak

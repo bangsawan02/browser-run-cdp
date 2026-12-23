@@ -18,7 +18,7 @@ const API_TOKEN = process.env.API_TOKEN || 'aistudio';
 const DEFAULT_KEEP_ALIVE = Number(process.env.KEEP_ALIVE_MS ?? 0);
 const MAX_KEEP_ALIVE = Number(process.env.MAX_KEEP_ALIVE_MS ?? 0);
 const MAX_SESSIONS = Number(process.env.MAX_SESSIONS ?? 0);
-const LIGHTPANDA_PATH = process.env.LIGHTPANDA_PATH || process.env.CHROME_PATH || undefined;
+const MOLI_PATH = process.env.MOLI_PATH || process.env.CHROME_PATH || undefined;
 function pickBaseHome() {
   const candidates = [
     process.env.BROWSER_CDP_HOME,
@@ -38,7 +38,7 @@ function pickBaseHome() {
 const BASE_HOME = pickBaseHome();
 const PROVISION_TIMEOUT_MS = Number(process.env.PROVISION_TIMEOUT_MS || 360_000);
 const CDP_PATHS = new Set(['/devtools/browser', '/browser-run/devtools/browser']);
-const ENV_KEYS = new Set(['LIGHTPANDA_PATH']);
+const ENV_KEYS = new Set(['MOLI_PATH']);
 
 const sessions = new Map();
 const log = (...args) => console.log(`[${new Date().toISOString()}]`, ...args);
@@ -78,27 +78,28 @@ function readEnvFile(file) {
 // Provisioning Chromium: berjalan DI BELAKANG setelah server listen,
 // sehingga PORT selalu siap untuk health check Cloud Run / AI Studio.
 // ---------------------------------------------------------------------------
-function findLightpanda() {
+function findMoli() {
   const candidates = [
+    process.env.MOLI_PATH,
     process.env.LIGHTPANDA_PATH,
     process.env.CHROME_PATH,
-    path.join(BASE_HOME, 'bin', 'lightpanda'),
-    path.join(HERE, '.browser-cdp-cache', 'bin', 'lightpanda'),
-    path.join(os.homedir(), '.local', 'bin', 'lightpanda'),
+    path.join(BASE_HOME, 'bin', 'moli'),
+    path.join(HERE, '.browser-cdp-cache', 'bin', 'moli'),
+    path.join(os.homedir(), '.local', 'bin', 'moli'),
   ].filter(Boolean);
   for (const c of candidates) {
     try { fs.accessSync(c, fs.constants.X_OK); return c; } catch {}
   }
   try {
-    const p = execFileSync('which', ['lightpanda'], { encoding: 'utf8', timeout: 5000 }).trim();
+    const p = execFileSync('which', ['moli'], { encoding: 'utf8', timeout: 5000 }).trim();
     if (p) return p;
   } catch {}
   return null;
 }
 
 let chromeState = {
-  status: findLightpanda() ? 'ready' : 'provisioning',
-  chrome: findLightpanda(),
+  status: findMoli() ? 'ready' : 'provisioning',
+  chrome: findMoli(),
   error: null,
   log: [],
   startedAt: null,
@@ -111,7 +112,7 @@ function binaryWorks(bin) {
   try {
     if (!bin || !fs.existsSync(bin)) return false;
     fs.accessSync(bin, fs.constants.X_OK);
-    execFileSync(bin, ['version'], { stdio: 'ignore', timeout: 5000 });
+    try { execFileSync(bin, ['--version'], { stdio: 'ignore', timeout: 5000 }); } catch { execFileSync(bin, ['version'], { stdio: 'ignore', timeout: 5000 }); }
     return true;
   } catch {
     return false;
@@ -123,7 +124,7 @@ function applyEnvFile() {
     const file = path.join(dir, 'env.sh');
     if (!fs.existsSync(file)) continue;
     const vars = readEnvFile(file);
-    const cand = vars.LIGHTPANDA_PATH;
+    const cand = vars.MOLI_PATH;
     if (cand && !binaryWorks(cand)) continue;
     for (const [k, v] of Object.entries(vars)) process.env[k] = v;
     if (cand) return vars;
@@ -142,10 +143,10 @@ function getFreePort() {
   });
 }
 
-async function waitLightpandaWs(port, child) {
+async function waitMoliWs(port, child) {
   const deadline = Date.now() + 20000;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`lightpanda exited code=${child.exitCode}`);
+    if (child.exitCode !== null) throw new Error(`moli exited code=${child.exitCode}`);
     try {
       const r = await fetch(`http://127.0.0.1:${port}/json/version`);
       if (r.ok) {
@@ -155,15 +156,15 @@ async function waitLightpandaWs(port, child) {
     } catch {}
     await new Promise((r) => setTimeout(r, 200));
   }
-  throw new Error('lightpanda serve timeout');
+  throw new Error('moli serve timeout');
 }
 
-function ensureLightpanda() {
+function ensureMoli() {
   if (provisionPromise) return provisionPromise;
   applyEnvFile();
-  const existing = process.env.LIGHTPANDA_PATH || findLightpanda();
+  const existing = process.env.MOLI_PATH || findMoli();
   if (binaryWorks(existing)) {
-    process.env.LIGHTPANDA_PATH = existing;
+    process.env.MOLI_PATH = existing;
     chromeState = { status: 'ready', chrome: existing, error: null, log: [], startedAt: null };
     provisionPromise = Promise.resolve(true);
     return provisionPromise;
@@ -171,8 +172,8 @@ function ensureLightpanda() {
 
   provisionPromise = new Promise((resolve) => {
     chromeState.startedAt = Date.now();
-    chromeState.log = ['memulai provisioning Lightpanda (non-root, async)…'];
-    log('memulai provisioning Lightpanda (non-root, async)…');
+    chromeState.log = ['memulai provisioning Moli (non-root, async)…'];
+    log('memulai provisioning Moli (non-root, async)…');
     let tail = '';
     let done = false;
     const stripAnsi = (x) => x.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
@@ -184,15 +185,15 @@ function ensureLightpanda() {
         applyEnvFile();
         chromeState = {
           status: 'ready',
-          chrome: process.env.LIGHTPANDA_PATH || findLightpanda(),
+          chrome: process.env.MOLI_PATH || findMoli(),
           error: null,
           log: chromeState.log,
           startedAt: chromeState.startedAt,
         };
-        log('Lightpanda siap:', chromeState.chrome);
+        log('Moli siap:', chromeState.chrome);
       } else {
         chromeState = { status: 'error', chrome: null, error, log: chromeState.log, startedAt: chromeState.startedAt };
-        log('Provisioning Lightpanda GAGAL:', error);
+        log('Provisioning Moli GAGAL:', error);
       }
       resolve(ok);
     };
@@ -213,7 +214,7 @@ function ensureLightpanda() {
         if (line) log(line);
       }
     };
-    const child = spawn('bash', ['ensure-lightpanda.sh'], {
+    const child = spawn('bash', ['ensure-moli.sh'], {
       cwd: HERE,
       env: { ...process.env, BROWSER_CDP_HOME: BASE_HOME },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -233,7 +234,7 @@ function ensureLightpanda() {
   });
   return provisionPromise;
 }
-const ensureChrome = ensureLightpanda;
+const ensureChrome = ensureMoli;
 
 let lastCpuSample = os.cpus().map((c) => c.times);
 
@@ -337,7 +338,9 @@ const server = http.createServer((req, res) => {
       status: 'ok',
       activeSessions: sessions.size,
       maxSessions: MAX_SESSIONS,
-      engine: 'lightpanda',
+      engine: 'moli',
+      moliReady: chromeState.status,
+      moli: chromeState.chrome,
       lightpandaReady: chromeState.status,
       lightpanda: chromeState.chrome,
       chromeReady: chromeState.status,
@@ -491,18 +494,18 @@ wss.on('connection', async (client, { keepAlive }) => {
   touch();
 
   try {
-    const lpBin = process.env.LIGHTPANDA_PATH || findLightpanda();
-    if (!lpBin) throw new Error('lightpanda binary not found (provisioning belum siap)');
+    const lpBin = process.env.MOLI_PATH || findMoli();
+    if (!lpBin) throw new Error('moli binary not found (provisioning belum siap)');
     const port = await getFreePort();
     let chromeStderr = '';
     let exitInfo = '';
-    lpChild = spawn(lpBin, ['serve', '--host', '127.0.0.1', '--port', String(port)], {
-      env: { ...process.env, LIGHTPANDA_DISABLE_TELEMETRY: process.env.LIGHTPANDA_DISABLE_TELEMETRY ?? 'true' },
+    lpChild = spawn(lpBin, ['serve', '--layout', '--host', '127.0.0.1', '--port', String(port)], {
+      env: { ...process.env },
       stdio: ['ignore', 'ignore', 'pipe'],
     });
     lpChild.stderr?.on('data', (d) => { chromeStderr = (chromeStderr + String(d)).slice(-2000); });
     lpChild.once('exit', (code, signal) => { exitInfo = signal ? `signal=${signal}` : `code=${code}`; });
-    const wsUrl = await waitLightpandaWs(port, lpChild);
+    const wsUrl = await waitMoliWs(port, lpChild);
     lastLaunchError = null;
 
     if (closed || client.readyState !== WebSocket.OPEN) {
